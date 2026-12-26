@@ -30,4 +30,10 @@
     <string name="bomber_hint_running">Tap the button to disconnect</string>
     <string name="bomber_server">Server</string>
     <string name="bomber_servers_empty">No servers yet. Add your subscription on the home screen.</string>
+    <string name="bomber_protocol_naive">NaiveProxy</string>
+    <string name="bomber_manual_servers">Əl ilə əlavə olunan serverlər</string>
+    <string name="bomber_no_matches">Uyğun server tapılmadı. Başqa sözlə axtarın.</string>
+    <string name="bomber_tunnel_active">Tunel aktivdir</string>
+    <string name="bomber_check_failed">Bağlantı yoxlanışı uğursuz oldu</string>
+    <string name="bomber_check_hint">Tunel hələ də aktivdir. Yenidən yoxlayın və ya başqa server seçin.</string>
 </resources>

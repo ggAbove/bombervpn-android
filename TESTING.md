@@ -66,3 +66,28 @@ Not run:
 - API35 emulator, signed Play Store arm64 release: clean install, import via `bombervpn://install-sub` deeplink, server auto-selected, system VPN permission, `tun0` up and validated.
 - Upgrade from the published debug-signed preview to the signed release: `INSTALL_FAILED_UPDATE_INCOMPATIBLE` (expected; preview must be uninstalled).
 - Not run: the CI workflow itself on GitHub (needs the branch pushed).
+
+## 1.0.3 • Android 15 (API 35), arm64
+
+These checks use a disposable emulator. No customer subscription or production configuration changes are required.
+
+- Start with a signed 1.0.2 installation. Import a VLESS profile pointing at a reserved `.invalid` domain. The old home screen reports a connection even though the proxy cannot work. Keep this profile for the upgrade check.
+- Import an authenticated HTTPS NaiveProxy profile with a one-use localhost subscription. Only the fixture reads the credentials. Do not put an authenticated URI into shell arguments, screenshots, test output, or the APK. For the QR gallery test, use a separate dummy profile.
+- Verify a real Android HTTPS request through the VPN against the expected UK address. In proxy-only mode, use a SOCKS client and verify the exit separately. The in-app check is useful for diagnosing endpoint reachability but does not prove that Android routes apps through the VPN.
+- Toggle Wi-Fi off and on with emulator cellular data available. Check traffic in each state. Kill only the debug installation's Naive child to test failure handling. Stop while a handover is pending and verify that no child remains.
+- Exercise a custom Xray JSON subscription with a different inbound port and a direct test outbound. Switch to NaiveProxy while connected and verify the exit changes. Keep the fixture local.
+- Test empty and populated lists, a no-results filter, rotation, dark and light mode, dynamic colors, keyboard and D-pad selection, and a wide layout with a persistent Android taskbar.
+- Run `python3 scripts/verify-native.py playstore/debug fdroid/debug playstore/release` from the repository root after assembling these variants. It checks all four ABI splits and the universal APK for each variant, verifies both HEV artifacts and the Go library, and compares packaged NaiveProxy bytes with the prepared binaries.
+
+### Observed on 2026-12-26
+
+- 190 tests per distribution, no failures or skips. Lint reported zero errors, 350 Play Store and 366 F-Droid warnings. Both debug builds and signed Play Store release passed the packaging check for 15 APKs. All five release signatures matched the Bomber VPN certificate.
+- The 1.0.2 → 1.0.3 update retained the selected legacy VLESS profile. The unreachable endpoint now produces a failed check on Home. The persistent taskbar no longer obscures Connect at 1800×1280, 240 dpi and 1.3 font scale.
+- On the final signed APK three consecutive cold launches connected. The emulator's HTTPS probe returned 200 with the expected UK address on both networks. One probe process was killed during the return to Wi-Fi. A subsequent probe succeeded. The in-app delay updated after each handover. Stopping during a pending handover left no VPN interface or Naive child.
+- Additional debug checks covered proxy-only SOCKS traffic, a simulated child exit, non-default Xray SOCKS port, gallery QR import, keyboard navigation and rotation. An unprivileged application was denied root mode on this image.
+
+### Not run
+
+- Physical camera and phone, other Android versions and CPU architectures, prolonged background operation, always-on and TalkBack speech. Only an API 35 arm64 test device without TalkBack was available.
+- Successful root-mode scenarios need a device with app-accessible root. Duplicate service intents, repeated stop commands and injected partial initialization failures for every mode lack full device coverage. Session tests cover lifecycle races separately.
+- Live customer subscription provisioning, signed F-Droid release and store publication were outside this local trial.

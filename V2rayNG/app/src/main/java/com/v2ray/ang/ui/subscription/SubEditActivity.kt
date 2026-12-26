@@ -57,6 +57,7 @@ class SubEditActivity : BaseComponentActivity() {
         suggestions = SettingsManager.getProfileRemarks(
             excludeConfigTypes = setOf(
                 EConfigType.CUSTOM,
+                EConfigType.NAIVE,
                 EConfigType.POLICYGROUP,
                 EConfigType.PROXYCHAIN,
             )
@@ -93,8 +94,9 @@ class SubEditActivity : BaseComponentActivity() {
             return false
         }
 
-        MmkvManager.encodeSubscription(editSubId, subItem)
-        SubscriptionUpdater.syncOne(subId = editSubId)
+        val id = editSubId.ifBlank { Utils.getUuid() }
+        MmkvManager.encodeSubscription(id, subItem)
+        SubscriptionUpdater.syncOne(subId = id)
         SettingsChangeManager.makeSetupGroupTab()
         toastSuccess(R.string.toast_success)
         finish()

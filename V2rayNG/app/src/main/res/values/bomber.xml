@@ -30,4 +30,10 @@
     <string name="bomber_hint_running">Tap the button to disconnect</string>
     <string name="bomber_server">Server</string>
     <string name="bomber_servers_empty">No servers yet. Add your subscription on the home screen.</string>
+    <string name="bomber_protocol_naive">NaiveProxy</string>
+    <string name="bomber_manual_servers">Manual servers</string>
+    <string name="bomber_no_matches">No matching servers. Try a different search.</string>
+    <string name="bomber_tunnel_active">Tunnel active</string>
+    <string name="bomber_check_failed">Connection check failed</string>
+    <string name="bomber_check_hint">The tunnel is still on. Retry or choose another server.</string>
 </resources>

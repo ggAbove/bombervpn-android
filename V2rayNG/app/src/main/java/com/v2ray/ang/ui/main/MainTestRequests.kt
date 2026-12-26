@@ -1,5 +1,6 @@
 package com.v2ray.ang.ui.main
 
+import com.v2ray.ang.AppConfig
 import java.util.UUID
 
 /** Main-thread request ownership; a late reply must not complete a newer test. */
@@ -11,7 +12,10 @@ internal class MainTestRequests {
         private set
     val isTesting: Boolean get() = current != null || bulk != null
 
-    fun beginCurrent(): String = UUID.randomUUID().toString().also { current = it }
+    fun beginCurrent(startup: Boolean = false): String {
+        val prefix = if (startup) AppConfig.STARTUP_PROBE_PREFIX else ""
+        return (prefix + UUID.randomUUID()).also { current = it }
+    }
 
     fun completeCurrent(id: String): Boolean {
         if (id != current) return false

@@ -6,7 +6,6 @@ import com.v2ray.ang.AppConfig
 import com.v2ray.ang.contracts.Tun2SocksControl
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.SettingsManager
-import com.v2ray.ang.util.LogUtil
 import java.io.File
 
 /**
@@ -15,8 +14,6 @@ import java.io.File
 class TProxyService(
     private val context: Context,
     private val vpnInterface: ParcelFileDescriptor,
-    private val isRunningProvider: () -> Boolean,
-    private val restartCallback: () -> Unit
 ) : Tun2SocksControl {
     companion object {
         @JvmStatic
@@ -44,21 +41,14 @@ class TProxyService(
      * Starts the tun2socks process with the appropriate parameters.
      */
     override fun startTun2Socks() {
-//        LogUtil.i(AppConfig.TAG, "Starting HevSocks5Tunnel via JNI")
+        val configFile = File(context.filesDir, "hev-socks5-tunnel.yaml")
+        configFile.writeText(buildConfig())
+        check(TProxyStartService(configFile.absolutePath, vpnInterface.fd)) { "HEV rejected tunnel start" }
+    }
 
-        val configContent = buildConfig()
-        val configFile = File(context.filesDir, "hev-socks5-tunnel.yaml").apply {
-            writeText(configContent)
-        }
-//        LogUtil.i(AppConfig.TAG, "Config file created: ${configFile.absolutePath}")
-        LogUtil.d(AppConfig.TAG, "HevSocks5Tunnel Config content:\n$configContent")
-
-        try {
-//            LogUtil.i(AppConfig.TAG, "TProxyStartService...")
-            TProxyStartService(configFile.absolutePath, vpnInterface.fd)
-        } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "HevSocks5Tunnel exception: ${e.message}")
-        }
+    /** JNI startup acknowledges thread creation, not successful initialization of its tunnel. */
+    internal fun requireRunning() {
+        check(TProxyIsRunning()) { "HEV exited during tunnel setup" }
     }
 
     private fun buildConfig(): String {
@@ -105,11 +95,6 @@ class TProxyService(
      * Stops the tun2socks process
      */
     override fun stopTun2Socks() {
-        try {
-            LogUtil.i(AppConfig.TAG, "TProxyStopService...")
-            TProxyStopService()
-        } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "Failed to stop hev-socks5-tunnel", e)
-        }
+        check(TProxyStopService()) { "HEV failed to stop" }
     }
 }

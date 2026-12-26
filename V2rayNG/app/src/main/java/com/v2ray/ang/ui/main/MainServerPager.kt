@@ -58,6 +58,7 @@ import com.v2ray.ang.R
 import com.v2ray.ang.dto.LocateTarget
 import com.v2ray.ang.dto.entities.ProfileItem
 import com.v2ray.ang.dto.entities.SubscriptionUsageInfo
+import com.v2ray.ang.enums.EConfigType
 import com.v2ray.ang.ui.compose.ItemDivider
 import com.v2ray.ang.ui.compose.ReorderableGridItem
 import com.v2ray.ang.ui.compose.ReorderableListItem
@@ -94,7 +95,7 @@ fun GroupPagerPage(
         mainViewModel.serverGroupState(groupId)
     }
     val groupState by groupStateFlow.collectAsStateWithLifecycle()
-    val canReorder = groupId.isNotEmpty() && searchQuery.isEmpty()
+    val canReorder = groupId.isNotEmpty() && searchQuery.isEmpty() && groupState.appliedQuery.isEmpty()
     val actions = remember(
         onSelectServer,
         onEditServer,
@@ -137,15 +138,14 @@ fun GroupPagerPage(
             lazyGridStates = lazyGridStates,
             actions = actions,
             onLocateHandled = { mainViewModel.onAction(MainAction.LocateHandled) },
-            onMoveServer = { fromIndex, toIndex ->
-                mainViewModel.moveServer(groupId, fromIndex, toIndex)
+            onMoveServer = { fromGuid, toGuid ->
+                mainViewModel.onAction(MainAction.MoveServer(groupId, fromGuid, toGuid))
             },
             contentPadding = listPadding
         )
-        if (groupState.rows.isEmpty() && searchQuery.isEmpty()) {
-            // Nothing to pick yet: say so instead of a blank screen (search has its own "no matches" feel).
+        if (groupState.rows.isEmpty() && searchQuery.trim() == groupState.appliedQuery) {
             Text(
-                stringResource(R.string.bomber_servers_empty),
+                stringResource(if (searchQuery.isBlank()) R.string.bomber_servers_empty else R.string.bomber_no_matches),
                 modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -186,7 +186,7 @@ private fun ServerListPage(
     lazyGridStates: MutableMap<String, LazyGridState>,
     actions: ServerRowActions,
     onLocateHandled: () -> Unit,
-    onMoveServer: (Int, Int) -> Unit,
+    onMoveServer: (String, String) -> Unit,
     contentPadding: PaddingValues
 ) {
     if (doubleColumnDisplay) {
@@ -195,7 +195,7 @@ private fun ServerListPage(
         }
         val reorderableGridState = if (canReorder) {
             rememberReorderableLazyGridState(gridState) { from, to ->
-                onMoveServer(from.index, to.index)
+                onMoveServer(from.key as String, to.key as String)
             }
         } else null
 
@@ -238,7 +238,7 @@ private fun ServerListPage(
         }
         val reorderableState = if (canReorder) {
             rememberReorderableLazyListState(listState) { from, to ->
-                onMoveServer(from.index, to.index)
+                onMoveServer(from.key as String, to.key as String)
             }
         } else null
 
@@ -429,7 +429,9 @@ private fun ServerListItem(
             Spacer(modifier = Modifier.height(6.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    row.typeDescription,
+                    if (row.profile.configType == EConfigType.NAIVE) {
+                        stringResource(R.string.bomber_protocol_naive)
+                    } else row.typeDescription,
                     modifier = Modifier.weight(1f, fill = false),
                     style = MaterialTheme.typography.bodySmall,
                     color = colorConfigType,

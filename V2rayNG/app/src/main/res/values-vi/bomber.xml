@@ -30,4 +30,10 @@
     <string name="bomber_hint_running">Tap the button to disconnect</string>
     <string name="bomber_server">Server</string>
     <string name="bomber_servers_empty">No servers yet. Add your subscription on the home screen.</string>
+    <string name="bomber_protocol_naive">NaiveProxy</string>
+    <string name="bomber_manual_servers">Máy chủ thêm thủ công</string>
+    <string name="bomber_no_matches">Không tìm thấy máy chủ phù hợp. Hãy thử từ khóa khác.</string>
+    <string name="bomber_tunnel_active">Đường hầm đang hoạt động</string>
+    <string name="bomber_check_failed">Kiểm tra kết nối thất bại</string>
+    <string name="bomber_check_hint">Đường hầm vẫn bật. Hãy thử lại hoặc chọn máy chủ khác.</string>
 </resources>

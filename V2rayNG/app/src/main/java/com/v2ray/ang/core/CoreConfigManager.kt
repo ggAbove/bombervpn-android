@@ -31,9 +31,9 @@ object CoreConfigManager {
     /**
      * Build the runtime configuration for normal startup.
      */
-    fun getV2rayConfig(context: Context, guid: String): ConfigResult {
+    fun getV2rayConfig(context: Context, guid: String, runtimeProfile: ProfileItem? = null): ConfigResult {
         try {
-            val configContext = CoreConfigContextBuilder.build(context, guid)
+            val configContext = CoreConfigContextBuilder.build(context, guid, runtimeProfile)
                 ?: return ConfigResult(
                     status = false,
                     guid = guid,
@@ -58,16 +58,16 @@ object CoreConfigManager {
      *
      * The core flow is reused, then non-essential sections are removed.
      */
-    fun getV2rayConfig4Speedtest(context: Context, guid: String): ConfigResult {
+    fun getV2rayConfig4Speedtest(context: Context, guid: String, runtimeProfile: ProfileItem? = null): ConfigResult {
         try {
-            val configContext = CoreConfigContextBuilder.build(context, guid)
+            val configContext = CoreConfigContextBuilder.build(context, guid, runtimeProfile)
                 ?: return ConfigResult(
                     status = false,
                     guid = guid,
                     errorMessage = "Failed to build config context"
                 )
             if (configContext.isCustom) {
-                return buildV2rayCustomConfig(configContext)
+                return buildV2rayCustomConfig(configContext, forSpeedtest = true)
             }
             val v2rayConfig = buildUnifiedConfig(configContext)
             postProcessForSpeedtest(v2rayConfig)
@@ -86,7 +86,7 @@ object CoreConfigManager {
     /**
      * Build configuration for custom profiles.
      */
-    private fun buildV2rayCustomConfig(configContext: CoreConfigContext): ConfigResult {
+    private fun buildV2rayCustomConfig(configContext: CoreConfigContext, forSpeedtest: Boolean = false): ConfigResult {
         val context = configContext.context
         val raw = MmkvManager.decodeServerRaw(configContext.guid)
             ?: return ConfigResult(
@@ -97,6 +97,18 @@ object CoreConfigManager {
         val result = ConfigResult(true, configContext.guid, raw)
 
         val json = JsonUtil.parseString(raw)?.takeIf { it.isJsonObject }?.asJsonObject ?: return result
+
+        if (forSpeedtest) {
+            // A probe never owns Android's VPN fd or the running service's listener ports.
+            json.remove("inbounds")
+            return ConfigResult(true, configContext.guid, JsonUtil.toJson(json))
+        }
+
+        if (tunnelInbound() == "socks") {
+            val template = initV2rayConfig(configContext)
+            configureInbounds(template)
+            bindHevSocks(json, template.inbounds.first { it.protocol == "socks" })
+        }
 
         // Inject or remove traffic statistics configuration based on user preference
         if (MmkvManager.decodeSettingsBool(AppConfig.PREF_SPEED_ENABLED) == true) {
@@ -123,7 +135,7 @@ object CoreConfigManager {
         }
 
         if (!needTun()) {
-            return JsonUtil.toJsonPretty(json)?.let { ConfigResult(true, configContext.guid, it) } ?: result
+            return ConfigResult(true, configContext.guid, JsonUtil.toJson(json))
         }
 
         // Check whether package names need to be replaced with UIDs
@@ -165,6 +177,37 @@ object CoreConfigManager {
         return JsonUtil.toJsonPretty(json)?.let { ConfigResult(true, configContext.guid, it) } ?: result
     }
 
+    /** Adapt the ephemeral runtime copy only. HEV always dials the app's local SOCKS endpoint. */
+    internal fun bindHevSocks(config: JsonObject, template: V2rayConfig.InboundBean) {
+        val inbounds = config.getAsJsonArray("inbounds") ?: JsonArray().also { config.add("inbounds", it) }
+        val listeners = inbounds.map { it.asJsonObject }
+        val atPort = listeners.firstOrNull { it.get("port")?.asString?.toIntOrNull() == template.port }
+        require(atPort == null || atPort.get("protocol")?.asString == "socks") {
+            "The local SOCKS port is occupied by a different custom inbound"
+        }
+        val socks = atPort ?: listeners.firstOrNull { it.get("protocol")?.asString == "socks" }
+        val runtime = checkNotNull(JsonUtil.parseString(JsonUtil.toJson(template)))
+        runtime.addProperty("listen", AppConfig.LOOPBACK)
+        if (socks == null) {
+            if (listeners.any { it.get("tag")?.asString == template.tag }) {
+                runtime.addProperty("tag", "bomber-hev-socks")
+            }
+            inbounds.add(runtime)
+            return
+        }
+
+        // Retain provider routing tags, sniffing policy and unknown fields. Only local transport
+        // details and credentials must agree with the HEV client. Never publish them to the LAN.
+        socks.addProperty("listen", AppConfig.LOOPBACK)
+        socks.addProperty("port", template.port)
+        val settings = socks.getAsJsonObject("settings") ?: JsonObject().also { socks.add("settings", it) }
+        val runtimeSettings = runtime.getAsJsonObject("settings")
+        settings.remove("accounts")
+        for (field in listOf("auth", "accounts", "udp")) {
+            runtimeSettings.get(field)?.let { settings.add(field, it) }
+        }
+    }
+
     /**
      * Build one unified configuration for every non-custom profile type.
      *
@@ -204,9 +247,14 @@ object CoreConfigManager {
         // User routing rules (policyGroupBalancerTags rewrites TAG_PROXY→balancer when main is POLICYGROUP).
         configureRouting(configContext, v2rayConfig, policyGroupBalancerTags)
         configureFakeDns(v2rayConfig)
-        configureDns(configContext, v2rayConfig, policyGroupBalancerTags)
-        configureLocalDns(configContext, v2rayConfig)
-        configureRootModeDns(v2rayConfig)
+        val primary = primaryResolvedOutbound.profile
+        if (primary.configType == EConfigType.SOCKS && primary.method == "naive") {
+            configureNaiveDns(v2rayConfig, SettingsManager.getRemoteDnsServers(), buildDnsHostsFromRoutingRules(configContext))
+        } else {
+            configureDns(configContext, v2rayConfig, policyGroupBalancerTags)
+            configureLocalDns(configContext, v2rayConfig)
+            configureRootModeDns(v2rayConfig)
+        }
 
         // (added by getDns / getCustomLocalDns) to use the balancer, then add
         // the catch-all balancer rule.
@@ -228,6 +276,9 @@ object CoreConfigManager {
             }
         }
 
+        // A missing primary outbound would make Xray use the next entry (often direct).
+        check(primaryResolvedOutbound.resolvedType != CoreResolvedType.NORMAL ||
+            v2rayConfig.outbounds.firstOrNull()?.tag == AppConfig.TAG_PROXY) { "Missing primary outbound" }
         applyObservability(v2rayConfig, balancerStrategies)
         applySpeedDisabled(v2rayConfig)
         resolveOutboundDomainsToHosts(v2rayConfig)
@@ -504,9 +555,19 @@ object CoreConfigManager {
 
     //region some sub function
 
-    private fun needTun(): Boolean {
-        return SettingsManager.isVpnMode() && !SettingsManager.isUsingHevTun()
+    /** Root routing has precedence over the saved VPN preference, just as in LauncherManager. */
+    internal fun tunnelInbound(
+        vpn: Boolean = SettingsManager.isVpnMode(),
+        root: Boolean = SettingsManager.isRootMode(),
+        hev: Boolean = SettingsManager.isUsingHevTun(),
+    ): String? = when {
+        root -> "socks"
+        !vpn -> null
+        hev -> "socks"
+        else -> "tun"
     }
+
+    private fun needTun(): Boolean = tunnelInbound() == "tun"
 
     /**
      * Configure inbound listeners and related runtime options.
@@ -629,6 +690,32 @@ object CoreConfigManager {
         return domain
     }
 
+    /** The Naive child accepts TCP, while Android's system resolver usually sends UDP/53. */
+    internal fun configureNaiveDns(
+        config: V2rayConfig,
+        resolvers: List<String>,
+        hosts: Map<String, Any>,
+    ) {
+        // Only routed DoH can cross the server's HTTP(S)-only port policy. A +local resolver
+        // would bypass the proxy, while UDP or DoT will not work through this listener.
+        val doh = resolvers.filter { it.startsWith("https://") }.ifEmpty { listOf(AppConfig.DNS_PROXY) }
+        config.dns = V2rayConfig.DnsBean(
+            servers = ArrayList<Any>(doh),
+            hosts = hosts,
+            tag = AppConfig.TAG_DNS,
+        )
+        config.outbounds.add(V2rayConfig.OutboundBean(protocol = "dns", tag = "dns-out", mux = null))
+        config.routing.rules.add(0, V2rayConfig.RoutingBean.RulesBean(
+            inboundTag = listOf(AppConfig.TAG_DNS),
+            outboundTag = AppConfig.TAG_PROXY,
+        ))
+        config.routing.rules.add(0, V2rayConfig.RoutingBean.RulesBean(
+            inboundTag = listOf("socks", "tun"),
+            port = "53",
+            outboundTag = "dns-out",
+        ))
+    }
+
     /**
      * Configure local DNS inbounds, outbounds, and routing rules.
      */
@@ -656,25 +743,14 @@ object CoreConfigManager {
             )
         }
 
-        if (SettingsManager.isVpnMode()) {
-            if (SettingsManager.isUsingHevTun()) {
-                //hev-socks5-tunnel dns routing
-                v2rayConfig.routing.rules.add(
-                    0, V2rayConfig.RoutingBean.RulesBean(
-                        inboundTag = arrayListOf("socks"),
-                        outboundTag = "dns-out",
-                        port = "53",
-                    )
+        tunnelInbound()?.let { tag ->
+            v2rayConfig.routing.rules.add(
+                0, V2rayConfig.RoutingBean.RulesBean(
+                    inboundTag = listOf(tag),
+                    outboundTag = "dns-out",
+                    port = "53",
                 )
-            } else {
-                v2rayConfig.routing.rules.add(
-                    0, V2rayConfig.RoutingBean.RulesBean(
-                        inboundTag = arrayListOf("tun"),
-                        outboundTag = "dns-out",
-                        port = "53",
-                    )
-                )
-            }
+            )
         }
 
         // DNS outbound

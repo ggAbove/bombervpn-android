@@ -44,6 +44,15 @@ private val CONNECT_CONTROL_SIZE = 176.dp
 private val CONNECT_RING_SIZE = 192.dp
 private val MARK_SIZE = 96.dp
 
+internal fun MainUiState.connectionHeadline(): Int = when {
+    isStarting -> R.string.toast_services_start
+    isRunning && status is MainStatus.ConnectionTest ->
+        if (status.result.delayMillis < 0) R.string.bomber_check_failed else R.string.bomber_connected
+    isRunning -> R.string.bomber_tunnel_active
+    selectedGuid.isNullOrEmpty() -> R.string.bomber_setup
+    else -> R.string.bomber_disconnected
+}
+
 /** Presentation only: all service/import operations retain MainActivity/MainViewModel ownership. */
 @Composable
 internal fun BomberHome(
@@ -56,13 +65,12 @@ internal fun BomberHome(
     modifier: Modifier = Modifier,
 ) {
     val hasServer = !state.selectedGuid.isNullOrEmpty()
-    val headline = stringResource(when {
-        state.isRunning -> R.string.bomber_connected
-        !hasServer -> R.string.bomber_setup
-        else -> R.string.bomber_disconnected
-    })
+    val headline = stringResource(state.connectionHeadline())
+    val failed = state.status is MainStatus.ConnectionTest && state.status.result.delayMillis < 0
     // One line under the headline: the next step, or the engine's own words once it has any.
     val hint = when {
+        failed -> stringResource(R.string.bomber_check_hint)
+        state.isStarting -> stringResource(R.string.bomber_hint_running)
         !hasServer && !state.isRunning -> stringResource(R.string.bomber_first_connection)
         state.status is MainStatus.Disconnected -> stringResource(R.string.bomber_hint_idle)
         state.status is MainStatus.Connected -> stringResource(R.string.bomber_hint_running)
@@ -78,12 +86,15 @@ internal fun BomberHome(
             Spacer(Modifier.height(24.dp))
             ConnectControl(
                 isRunning = state.isRunning,
-                enabled = hasServer || state.isRunning,
-                busy = isLoading,
+                starting = state.isStarting,
+                enabled = hasServer || state.isRunning || state.isStarting,
+                stateLabel = headline,
+                busy = isLoading || state.isStarting || state.isTesting,
                 onClick = { onAction(MainAction.ToggleService) },
             )
             Spacer(Modifier.height(24.dp))
-            Text(headline, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+            Text(headline, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center,
+                color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.height(8.dp))
             Text(hint, style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
@@ -105,6 +116,14 @@ internal fun BomberHome(
                     Text(stringResource(R.string.bomber_scan))
                 }
             }
+            if (state.isRunning) {
+                Spacer(Modifier.height(12.dp))
+                FilledTonalButton(
+                    onClick = { onAction(MainAction.TestCurrentServer) },
+                    enabled = !state.isTesting,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) { Text(stringResource(R.string.bomber_test)) }
+            }
             Spacer(Modifier.height(4.dp))
             TextButton(onClick = { onAction(MainAction.OpenSubscriptionLink("https://t.me/openbomber_vpn_bot")) },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
@@ -119,7 +138,7 @@ internal fun BomberHome(
  * the service runs, tonal otherwise; a ring shows the engine is busy. State words live next to it.
  */
 @Composable
-private fun ConnectControl(isRunning: Boolean, enabled: Boolean, busy: Boolean, onClick: () -> Unit) {
+private fun ConnectControl(isRunning: Boolean, starting: Boolean, stateLabel: String, enabled: Boolean, busy: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val container by animateColorAsState(
         when {
@@ -135,8 +154,7 @@ private fun ConnectControl(isRunning: Boolean, enabled: Boolean, busy: Boolean, 
             else -> colors.onSurfaceVariant.copy(alpha = 0.5f)
         }, label = "connectContent",
     )
-    val actionLabel = stringResource(if (isRunning) R.string.bomber_disconnect else R.string.bomber_connect)
-    val stateLabel = stringResource(if (isRunning) R.string.bomber_connected else R.string.bomber_disconnected)
+    val actionLabel = stringResource(if (isRunning || starting) R.string.bomber_disconnect else R.string.bomber_connect)
 
     Box(Modifier.size(CONNECT_RING_SIZE), contentAlignment = Alignment.Center) {
         if (busy) {
@@ -202,7 +220,8 @@ internal fun BomberHelp(
     Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text(stringResource(R.string.bomber_help_title), style = MaterialTheme.typography.headlineMedium)
         Text(stringResource(R.string.bomber_refresh_hint), style = MaterialTheme.typography.bodyLarge)
-        FilledTonalButton(onClick = { onAction(MainAction.UpdateSubscriptions) }, enabled = !isLoading,
+        // Help has no active tab. A previously browsed manual group must not block a refresh.
+        FilledTonalButton(onClick = { onAction(MainAction.UpdateGroupSubscription("")) }, enabled = !isLoading,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(stringResource(R.string.bomber_refresh)) }
         if (isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
         Text(stringResource(R.string.bomber_test_hint), style = MaterialTheme.typography.bodyLarge)

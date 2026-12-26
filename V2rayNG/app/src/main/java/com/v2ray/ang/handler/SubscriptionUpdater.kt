@@ -13,6 +13,7 @@ import androidx.work.workDataOf
 import com.v2ray.ang.AngApplication
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.dto.SubscriptionUpdateMessage
+import com.v2ray.ang.dto.entities.SubscriptionItem
 import com.v2ray.ang.helper.MessageHelper
 import com.v2ray.ang.util.LogUtil
 import java.util.concurrent.TimeUnit
@@ -78,16 +79,8 @@ object SubscriptionUpdater {
             .cancelUniqueWork(taskName(subId))
     }
 
-    /**
-     * Update the last updated timestamp and reschedule the task.
-     * This is used to reset the periodic timer and prevent rapid rescheduling loops.
-     */
-    fun updateLastUpdatedAndReschedule(context: Context = AngApplication.application, subId: String) {
-        val subItem = MmkvManager.decodeSubscription(subId) ?: return
-        subItem.lastUpdated = System.currentTimeMillis()
-        MmkvManager.encodeSubscription(subId, subItem)
-        syncOne(context, subId)
-    }
+    internal fun isScheduledUpdateEnabled(subscription: SubscriptionItem?): Boolean =
+        subscription != null && subscription.enabled && subscription.autoUpdate && subscription.url.isNotBlank()
 
     // -------------------------------------------------------------------------
     // Internal scheduling logic
@@ -176,7 +169,8 @@ object SubscriptionUpdater {
                 return Result.success()
             }
 
-            updateLastUpdatedAndReschedule(applicationContext, subId)
+            // Periodic work already has a next run. Only a committed refresh should stamp lastUpdated.
+            if (!isScheduledUpdateEnabled(MmkvManager.decodeSubscription(subId))) return Result.success()
 
             MessageHelper.sendMsg2SubscriptionService(
                 applicationContext,

@@ -30,4 +30,10 @@
     <string name="bomber_hint_running">Tap the button to disconnect</string>
     <string name="bomber_server">Server</string>
     <string name="bomber_servers_empty">No servers yet. Add your subscription on the home screen.</string>
+    <string name="bomber_protocol_naive">NaiveProxy</string>
+    <string name="bomber_manual_servers">خوادم مضافة يدويًا</string>
+    <string name="bomber_no_matches">لم يتم العثور على خوادم مطابقة. جرّب بحثًا آخر.</string>
+    <string name="bomber_tunnel_active">النفق نشط</string>
+    <string name="bomber_check_failed">فشل فحص الاتصال</string>
+    <string name="bomber_check_hint">النفق لا يزال نشطًا. أعد الفحص أو اختر خادمًا آخر.</string>
 </resources>

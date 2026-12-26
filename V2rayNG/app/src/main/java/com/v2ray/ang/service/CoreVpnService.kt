@@ -10,12 +10,11 @@ import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import android.os.StrictMode
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.AppConfig.LOOPBACK
 import com.v2ray.ang.BuildConfig
+import com.v2ray.ang.contracts.CoreRunSession
 import com.v2ray.ang.contracts.ServiceControl
-import com.v2ray.ang.contracts.Tun2SocksControl
 import com.v2ray.ang.core.CoreServiceManager
 import com.v2ray.ang.handler.AppLocaleManager
 import com.v2ray.ang.handler.MmkvManager
@@ -24,101 +23,65 @@ import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.root.RootLanSharing
 import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.Utils
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.lang.ref.SoftReference
-import java.util.concurrent.atomic.AtomicBoolean
 
 @SuppressLint("VpnServicePolicy")
 class CoreVpnService : VpnService(), ServiceControl {
-    private lateinit var mInterface: ParcelFileDescriptor
-    private var isRunning = false
-    private var tun2SocksService: Tun2SocksControl? = null
-    private val isStartingLock = AtomicBoolean(false)
+    private var vpnInterface: ParcelFileDescriptor? = null
+    private var tun2SocksService: TProxyService? = null
+    private val session = CoreRunSession(
+        service = this,
+        mode = "VPN",
+        interfaceSetup = ::setupVpnService,
+        afterCoreStart = {
+            tun2SocksService?.requireRunning()
+            RootLanSharing.startClientSharing(this)
+        },
+        beforeCoreStop = {
+            try {
+                tun2SocksService?.stopTun2Socks()
+            } finally {
+                tun2SocksService = null
+                RootLanSharing.stopClientSharing(this)
+            }
+        },
+        afterCoreStop = {
+            vpnInterface?.close()
+            vpnInterface = null
+        },
+    )
 
     override fun onCreate() {
         super.onCreate()
-        LogUtil.i(AppConfig.TAG, "StartCore-VPN: Service created")
-        val policy = StrictMode.ThreadPolicy.Builder().permitAll().build()
-        StrictMode.setThreadPolicy(policy)
         CoreServiceManager.serviceControl = SoftReference(this)
     }
 
     override fun onRevoke() {
-        LogUtil.w(AppConfig.TAG, "StartCore-VPN: Permission revoked")
-        stopAllService()
+        stopService()
     }
 
-//    override fun onLowMemory() {
-//        stopV2Ray()
-//        super.onLowMemory()
-//    }
-
     override fun onDestroy() {
+        stopService()
         super.onDestroy()
-        LogUtil.i(AppConfig.TAG, "StartCore-VPN: Service destroyed")
-
-        // Ensure VPN interface is properly closed when the service is destroyed without
-        // going through stopAllService() (e.g. when killed unexpectedly). isRunning is
-        // set to false at the start of stopAllService(), so this guard prevents a double-close.
-        if (isRunning) {
-            try {
-                if (::mInterface.isInitialized) {
-                    mInterface.close()
-                    LogUtil.i(AppConfig.TAG, "StartCore-VPN: VPN interface closed in onDestroy")
-                }
-            } catch (e: Exception) {
-                LogUtil.e(AppConfig.TAG, "StartCore-VPN: Failed to close interface in onDestroy", e)
-            }
-        }
-
-        unlockStart()
-        NotificationManager.cancelNotification()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         NotificationManager.ensureForeground()
-        // Always-on VPN restarts from OS deliver intent.action == SERVICE_INTERFACE or null intent.
-        // Reset any stuck start lock left by a killed process to allow setupVpnService() to run.
-        val isSystemVpnStart = intent == null || intent.action == SERVICE_INTERFACE
-        if (isSystemVpnStart) {
-            unlockStart()
-        }
-        if (!tryLockStart()) {
-            LogUtil.w(AppConfig.TAG, "StartCore-VPN: Start already in progress")
-            return START_NOT_STICKY
-        }
-        LogUtil.i(AppConfig.TAG, "StartCore-VPN: Service command received, systemVpnStart=$isSystemVpnStart")
-        if (!setupVpnService()) {
-            unlockStart()
-            // Stop service if setup fails to avoid infinite restart loops (START_STICKY)
-            stopSelf()
-            return START_NOT_STICKY
-        }
+        // Null and SERVICE_INTERFACE are valid Android Always-on starts, including duplicates.
         startService()
-        return START_STICKY
+        // Setup is asynchronous. Android must not resurrect a failed or incomplete tunnel.
+        return START_NOT_STICKY
     }
 
-    override fun getService(): Service {
-        return this
-    }
+    override fun getService(): Service = this
 
-    override fun startService() {
-        if (!::mInterface.isInitialized) {
-            LogUtil.e(AppConfig.TAG, "StartCore-VPN: Interface not initialized")
-            return
-        }
-        if (!CoreServiceManager.startCoreLoop(mInterface)) {
-            LogUtil.e(AppConfig.TAG, "StartCore-VPN: Failed to start core loop")
-            stopAllService()
-            return
-        }
+    override fun startService() = session.start()
 
-        // Start LAN sharing if enabled in settings
-        RootLanSharing.startClientSharing(this)
-    }
+    override fun stopService() = session.stop()
 
-    override fun stopService() {
-        stopAllService(true)
-    }
+    override suspend fun stopAndJoin() = session.stopAndJoin()
 
     override fun vpnProtect(socket: Int): Boolean {
         return protect(socket)
@@ -133,61 +96,22 @@ class CoreVpnService : VpnService(), ServiceControl {
         super.attachBaseContext(context)
     }
 
-    /**
-     * Sets up the VPN service.
-     * Prepares the VPN and configures it if preparation is successful.
-     */
-    private fun setupVpnService(): Boolean {
-        val prepare = prepare(this)
-        if (prepare != null) {
-            LogUtil.e(AppConfig.TAG, "StartCore-VPN: Permission not granted")
-            return false
-        }
-
-        if (configureVpnService() != true) {
-            LogUtil.e(AppConfig.TAG, "StartCore-VPN: Configuration failed")
-            return false
-        }
-
-        runTun2socks()
-        return true
-    }
-
-    /**
-     * Configures the VPN service.
-     * @return True if the VPN service was configured successfully, false otherwise.
-     */
-    private fun configureVpnService(): Boolean {
+    private suspend fun setupVpnService(): ParcelFileDescriptor {
+        check(prepare(this) == null) { "VPN permission not granted" }
         val builder = Builder()
-
-        // Configure network settings (addresses, routing and DNS)
         configureNetworkSettings(builder)
-
-        // Configure app-specific settings (session name and per-app proxy)
         configurePerAppProxy(builder)
-
-        // Close the old interface since the parameters have been changed
-        try {
-            if (::mInterface.isInitialized) {
-                mInterface.close()
-            }
-        } catch (e: Exception) {
-            LogUtil.w(AppConfig.TAG, "Failed to close old interface", e)
-        }
-
-        // Configure platform-specific features
         configurePlatformFeatures(builder)
-
-        // Create a new interface using the builder and save the parameters
-        try {
-            mInterface = builder.establish()!!
-            isRunning = true
-            return true
-        } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "Failed to establish VPN interface", e)
-            stopAllService()
+        currentCoroutineContext().ensureActive()
+        val descriptor = checkNotNull(builder.establish()) { "VPN interface was not established" }
+        vpnInterface = descriptor
+        currentCoroutineContext().ensureActive()
+        if (SettingsManager.isUsingHevTun()) {
+            val tunnel = TProxyService(applicationContext, descriptor)
+            tunnel.startTun2Socks()
+            tun2SocksService = tunnel
         }
-        return false
+        return descriptor
     }
 
     /**
@@ -264,109 +188,48 @@ class CoreVpnService : VpnService(), ServiceControl {
      * @param builder The VPN Builder to configure.
      */
     private fun configurePerAppProxy(builder: Builder) {
-        val selfPackageName = BuildConfig.APPLICATION_ID
-
-        // If per-app proxy is not enabled, disallow the VPN service's own package and return
-        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_PER_APP_PROXY) == false) {
-            builder.addDisallowedApplication(selfPackageName)
-            return
-        }
-
-        // If no apps are selected, disallow the VPN service's own package and return
-        val apps = MmkvManager.decodeSettingsStringSet(AppConfig.PREF_PER_APP_PROXY_SET)
-        if (apps.isNullOrEmpty()) {
-            builder.addDisallowedApplication(selfPackageName)
-            return
-        }
-
-        val bypassApps = MmkvManager.decodeSettingsBool(AppConfig.PREF_BYPASS_APPS)
-        // Handle the VPN service's own package according to the mode
-        if (bypassApps) apps.add(selfPackageName) else apps.remove(selfPackageName)
-
-        apps.forEach {
-            try {
-                if (bypassApps) {
-                    // In bypass mode, disallow the selected apps
-                    builder.addDisallowedApplication(it)
-                } else {
-                    // In proxy mode, only allow the selected apps
-                    builder.addAllowedApplication(it)
-                }
-            } catch (e: PackageManager.NameNotFoundException) {
-                LogUtil.e(AppConfig.TAG, "StartCore-VPN: Failed to configure app", e)
-            }
-        }
-    }
-
-    /**
-     * Runs the tun2socks process.
-     * Starts the tun2socks process with the appropriate parameters.
-     */
-    private fun runTun2socks() {
-        if (SettingsManager.isUsingHevTun()) {
-            tun2SocksService = TProxyService(
-                context = applicationContext,
-                vpnInterface = mInterface,
-                isRunningProvider = { isRunning },
-                restartCallback = { runTun2socks() }
-            )
+        val selected = if (MmkvManager.decodeSettingsBool(AppConfig.PREF_PER_APP_PROXY)) {
+            MmkvManager.decodeSettingsStringSet(AppConfig.PREF_PER_APP_PROXY_SET).orEmpty()
         } else {
-            tun2SocksService = null
+            emptySet()
         }
-
-        tun2SocksService?.startTun2Socks()
-    }
-
-    private fun stopAllService(isForced: Boolean = true) {
-//        val configName = defaultDPreference.getPrefString(PREF_CURR_CONFIG_GUID, "")
-//        val emptyInfo = VpnNetworkInfo()
-//        val info = loadVpnNetworkInfo(configName, emptyInfo)!! + (lastNetworkInfo ?: emptyInfo)
-//        saveVpnNetworkInfo(configName, info)
-        unlockStart()
-        isRunning = false
-
-        tun2SocksService?.stopTun2Socks()
-        tun2SocksService = null
-
-        RootLanSharing.stopClientSharing(this)
-
-        CoreServiceManager.stopCoreLoop()
-
-        if (isForced) {
-            //stopSelf has to be called ahead of mInterface.close(). otherwise v2ray core cannot be stooped
-            //It's strage but true.
-            //This can be verified by putting stopself() behind and call stopLoop and startLoop
-            //in a row for several times. You will find that later created v2ray core report port in use
-            //which means the first v2ray core somehow failed to stop and release the port.
-            stopSelf()
-
-            // Add a small delay to allow the async core stop operation to complete
-            // before closing the VPN interface, preventing a race condition that can
-            // leave the VPN icon in the status bar after stopping the service.
-            try {
-                Thread.sleep(100)
-            } catch (e: InterruptedException) {
-                LogUtil.w(AppConfig.TAG, "StartCore-VPN: Sleep interrupted", e)
-            }
-
-            try {
-                if (::mInterface.isInitialized) {
-                    mInterface.close()
-                    LogUtil.i(AppConfig.TAG, "StartCore-VPN: VPN interface closed")
+        configureVpnApps(
+            self = BuildConfig.APPLICATION_ID,
+            selected = selected,
+            bypass = MmkvManager.decodeSettingsBool(AppConfig.PREF_BYPASS_APPS),
+            exclude = { name ->
+                try {
+                    builder.addDisallowedApplication(name)
+                } catch (e: PackageManager.NameNotFoundException) {
+                    if (name == BuildConfig.APPLICATION_ID) throw e
+                    LogUtil.w(AppConfig.TAG, "VPN setup: excluded app missing profile=${session.profileId}", e)
                 }
-            } catch (e: Exception) {
-                LogUtil.e(AppConfig.TAG, "StartCore-VPN: Failed to close interface", e)
-            }
-        }
+            },
+            allow = { name ->
+                try {
+                    builder.addAllowedApplication(name)
+                    true
+                } catch (e: PackageManager.NameNotFoundException) {
+                    LogUtil.w(AppConfig.TAG, "VPN setup: allowed app missing profile=${session.profileId}", e)
+                    false
+                }
+            },
+        )
     }
+}
 
-    fun tryLockStart(): Boolean {
-        LogUtil.w(AppConfig.TAG, "StartCore-VPN: tryLockStart: ${isStartingLock.get()}")
-        return isStartingLock.compareAndSet(false, true)
-    }
-
-    fun unlockStart() {
-        isStartingLock.set(false)
-        LogUtil.w(AppConfig.TAG, "StartCore-VPN: unlockStart")
+/** Android captures every UID if no application was successfully added to an allowlist. */
+internal fun configureVpnApps(
+    self: String,
+    selected: Set<String>,
+    bypass: Boolean,
+    exclude: (String) -> Unit,
+    allow: (String) -> Boolean,
+) {
+    if (selected.isEmpty() || bypass) {
+        exclude(self)
+        selected.filterNot { it == self }.forEach(exclude)
+    } else {
+        check(selected.count { it != self && allow(it) } > 0) { "No installed applications in VPN allowlist" }
     }
 }

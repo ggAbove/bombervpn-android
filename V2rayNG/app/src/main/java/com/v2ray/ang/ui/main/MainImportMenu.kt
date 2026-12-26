@@ -52,10 +52,15 @@ internal enum class ServerMenuAction(
 }
 
 internal fun serverMenuActions(
-    isComplexProfile: Boolean,
+    type: EConfigType,
     includeManagementActions: Boolean,
 ): List<ServerMenuAction> = ServerMenuAction.entries.filter { action ->
-    (includeManagementActions || action.isShareAction) && (!isComplexProfile || action.supportsComplexProfiles)
+    when {
+        !includeManagementActions && !action.isShareAction -> false
+        // Naive links can be re-shared, but the Xray editor and full-config export cannot represent them.
+        type == EConfigType.NAIVE -> action != ServerMenuAction.Edit && action != ServerMenuAction.ShareFullContent
+        else -> !type.isComplexType() || action.supportsComplexProfiles
+    }
 }
 
 @Composable
@@ -82,7 +87,7 @@ fun ShareMethodDialog(
     onRemove: (String, String) -> Unit,
 ) {
     val menuActions = serverMenuActions(
-        isComplexProfile = profile.configType.isComplexType(),
+        type = profile.configType,
         includeManagementActions = more,
     )
     SelectListDialog(

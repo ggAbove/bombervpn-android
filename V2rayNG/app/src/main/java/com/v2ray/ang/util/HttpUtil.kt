@@ -14,9 +14,7 @@ import java.net.IDN
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.MalformedURLException
 import java.net.Proxy
-import java.net.URI
 import java.net.URL
 import java.util.concurrent.TimeUnit
 
@@ -117,9 +115,6 @@ object HttpUtil {
             .url(url)
             .get()
             .header("Connection", "close")
-        if (request.httpPort != 0 && !request.proxyUsername.isNullOrBlank() && !request.proxyPassword.isNullOrBlank()) {
-            requestBuilder.header("Proxy-Authorization", Credentials.basic(request.proxyUsername, request.proxyPassword))
-        }
         try {
             client.newCall(requestBuilder.build()).execute().use { response ->
                 if (!response.isSuccessful) {
@@ -149,58 +144,15 @@ object HttpUtil {
         request: UrlContentRequest,
         onResponseHeaders: ((Headers) -> Unit)? = null
     ): String {
-        var currentUrl = request.url
-        var redirects = 0
-        val maxRedirects = 3
-
-        while (redirects++ < maxRedirects) {
-            if (currentUrl == null) continue
-            val client = buildOkHttpClient(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = false)
-            val finalUserAgent = if (request.userAgent.isNullOrBlank()) {
-                "v2rayNG/${BuildConfig.VERSION_NAME}"
-            } else {
-                request.userAgent
-            }
-            val requestBuilder = Request.Builder()
-                .url(currentUrl)
-                .get()
-                .header("User-agent", finalUserAgent)
-                .header("Connection", "close")
-
-            applyEmbeddedBasicAuthHeader(currentUrl, requestBuilder)
-
-            for ((key, value) in request.deviceHeaders) {
-                try {
-                    requestBuilder.header(key, value)
-                } catch (_: IllegalArgumentException) {
-                }
-            }
-
-            val headersMap = JsonUtil.parseHeadersToMap(request.requestHeaders)
-            for ((key, value) in headersMap) {
-                LogUtil.d(AppConfig.TAG, "Adding custom header: $key = $value")
-                try {
-                    requestBuilder.header(key, value)
-                } catch (_: IllegalArgumentException) {
-                }
-            }
-
-            if (request.httpPort != 0 && !request.proxyUsername.isNullOrBlank() && !request.proxyPassword.isNullOrBlank()) {
-                requestBuilder.header("Proxy-Authorization", Credentials.basic(request.proxyUsername, request.proxyPassword))
-            }
-
-            client.newCall(requestBuilder.build()).execute().use { response ->
+        val client = buildOkHttpClient(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = false)
+        var current = subscriptionRequest(request)
+        repeat(4) { attempt ->
+            client.newCall(current).execute().use { response ->
                 when {
                     response.isRedirect -> {
-                        val location = response.header("Location")
-                        if (location.isNullOrEmpty()) {
-                            throw IOException("Redirect location not found")
-                        }
-                        currentUrl = resolveLocation(currentUrl, location)
-                        if (currentUrl.isNullOrEmpty()) {
-                            throw IOException("Failed to resolve redirect location")
-                        }
-                        continue
+                        if (attempt == 3) throw IOException("Too many redirects")
+                        val location = response.header("Location") ?: throw IOException("Missing redirect location")
+                        current = redirectedSubscriptionRequest(current, location)
                     }
 
                     response.isSuccessful -> {
@@ -215,6 +167,39 @@ object HttpUtil {
             }
         }
         throw IOException("Too many redirects")
+    }
+
+    internal fun subscriptionRequest(request: UrlContentRequest): Request {
+        val url = request.url ?: throw IOException("Missing subscription URL")
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", request.userAgent?.takeIf { it.isNotBlank() } ?: "v2rayNG/${BuildConfig.VERSION_NAME}")
+            .header("Connection", "close")
+        applyEmbeddedBasicAuthHeader(url, builder)
+        // Proxy credentials belong on the proxy handshake only (see proxyAuthenticator).
+        for (headers in listOf(request.deviceHeaders, JsonUtil.parseHeadersToMap(request.requestHeaders))) {
+            for ((key, value) in headers) {
+                if (key.equals("Proxy-Authorization", ignoreCase = true)) continue
+                try {
+                    builder.header(key, value)
+                } catch (_: IllegalArgumentException) {
+                    LogUtil.w(AppConfig.TAG, "Invalid subscription request header ignored")
+                }
+            }
+        }
+        return builder.build()
+    }
+
+    internal fun redirectedSubscriptionRequest(previous: Request, location: String): Request {
+        val from = previous.url
+        val to = from.resolve(location) ?: throw IOException("Invalid subscription redirect")
+        if (from.isHttps && !to.isHttps) throw IOException("Insecure subscription redirect")
+        return if (from.scheme == to.scheme && from.host == to.host && from.port == to.port) {
+            previous.newBuilder().url(to).build()
+        } else {
+            // Do not forward device IDs, authorization, custom user agents or panel tokens across origins.
+            Request.Builder().url(to).header("User-Agent", "v2rayNG/${BuildConfig.VERSION_NAME}").build()
+        }
     }
 
     private fun applyEmbeddedBasicAuthHeader(rawUrl: String, requestBuilder: Request.Builder) {
@@ -262,25 +247,6 @@ object HttpUtil {
         return builder.build()
     }
 
-    private fun resolveLocation(baseUrl: String, raw: String): String? {
-        return try {
-            val locUri = URI(raw)
-            val baseUri = URI(baseUrl)
-            val resolved = if (locUri.isAbsolute) locUri else baseUri.resolve(locUri)
-            resolved.toURL().toString()
-        } catch (_: Exception) {
-            try {
-                URL(raw).toString()
-            } catch (_: MalformedURLException) {
-                try {
-                    URL(URL(baseUrl), raw).toString()
-                } catch (_: MalformedURLException) {
-                    null
-                }
-            }
-        }
-    }
-
     fun downloadToFile(
         request: UrlContentRequest,
         targetFile: File
@@ -291,14 +257,11 @@ object HttpUtil {
             .url(url)
             .get()
             .header("Connection", "close")
-        if (request.httpPort != 0 && !request.proxyUsername.isNullOrBlank() && !request.proxyPassword.isNullOrBlank()) {
-            requestBuilder.header("Proxy-Authorization", Credentials.basic(request.proxyUsername, request.proxyPassword))
-        }
 
         return try {
             client.newCall(requestBuilder.build()).execute().use { response ->
                 if (!response.isSuccessful) {
-                    LogUtil.w(AppConfig.TAG, "Failed to download file, code=${response.code}, url=$url")
+                    LogUtil.w(AppConfig.TAG, "Failed to download file, code=${response.code}")
                     return false
                 }
                 val body = response.body ?: return false
@@ -310,7 +273,7 @@ object HttpUtil {
                 true
             }
         } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "Failed to download file: $url", e)
+            LogUtil.e(AppConfig.TAG, "Failed to download file", e)
             false
         }
     }

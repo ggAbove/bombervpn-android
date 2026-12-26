@@ -16,7 +16,9 @@ enum class UrlImportState { Idle, Running, Success, Failure }
 
 /** Retains one external import across activity recreation; never persists the credential URL. */
 class UrlImportViewModel(
-    private val importer: suspend (String) -> Pair<Int, Int> = { AngConfigManager.importBatchConfig(it, "", false) },
+    private val importer: suspend (String, String, Boolean) -> Pair<Int, Int> = { input, group, append ->
+        AngConfigManager.importBatchConfig(input, group, append)
+    },
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val reportFailure: (String) -> Unit = { type ->
         LogUtil.e(AppConfig.TAG, "External subscription import failed", IllegalStateException(type))
@@ -33,7 +35,8 @@ class UrlImportViewModel(
         }
         viewModelScope.launch(dispatcher) {
             try {
-                val (profiles, subscriptions) = importer(input)
+                // Only a subscription refresh owns the existing group. A shared link must append.
+                val (profiles, subscriptions) = importer(input, "", true)
                 _state.value = if (profiles + subscriptions > 0) UrlImportState.Success else UrlImportState.Failure
             } catch (cancelled: CancellationException) {
                 throw cancelled

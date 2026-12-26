@@ -13,8 +13,8 @@ android {
         applicationId = "cc.bmbrvpn.android"
         minSdk = 24
         targetSdk = 37
-        versionCode = 757
-        versionName = "1.0.2"
+        versionCode = 758
+        versionName = "1.0.3"
 
         val abiFilterList = (properties["ABI_FILTERS"] as? String)?.split(';')
         splits {
@@ -147,6 +147,7 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            keepDebugSymbols += "**/libnaive.so"
         }
     }
 

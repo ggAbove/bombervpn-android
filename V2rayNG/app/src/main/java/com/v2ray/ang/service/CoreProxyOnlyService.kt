@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 import com.v2ray.ang.AppConfig
+import com.v2ray.ang.contracts.CoreRunSession
 import com.v2ray.ang.contracts.ServiceControl
 import com.v2ray.ang.core.CoreServiceManager
 import com.v2ray.ang.handler.AppLocaleManager
@@ -13,9 +14,8 @@ import com.v2ray.ang.util.LogUtil
 import java.lang.ref.SoftReference
 
 class CoreProxyOnlyService : Service(), ServiceControl {
-    /**
-     * Initializes the service.
-     */
+    private val session = CoreRunSession(this, "Proxy")
+
     override fun onCreate() {
         super.onCreate()
         LogUtil.i(AppConfig.TAG, "StartCore-Proxy: Service created")
@@ -31,57 +31,23 @@ class CoreProxyOnlyService : Service(), ServiceControl {
      */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         NotificationManager.ensureForeground()
-        LogUtil.i(AppConfig.TAG, "StartCore-Proxy: Service command received")
-
-        if (CoreServiceManager.isRunning()) {
-            LogUtil.i(AppConfig.TAG, "StartCore-Proxy: Core is already running")
-            return START_STICKY
-        }
-
-        if (!CoreServiceManager.startCoreLoop(null)) {
-            LogUtil.e(AppConfig.TAG, "StartCore-Proxy: Failed to start core loop")
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
-        return START_STICKY
+        startService()
+        return START_NOT_STICKY
     }
 
-    /**
-     * Destroys the service.
-     */
     override fun onDestroy() {
+        stopService()
         super.onDestroy()
-        CoreServiceManager.stopCoreLoop()
     }
 
-    /**
-     * Gets the service instance.
-     * @return The service instance.
-     */
-    override fun getService(): Service {
-        return this
-    }
+    override fun getService(): Service = this
 
-    /**
-     * Starts the service.
-     */
-    override fun startService() {
-        // do nothing
-    }
+    override fun startService() = session.start()
 
-    /**
-     * Stops the service.
-     */
-    override fun stopService() {
-        stopSelf()
-    }
+    override fun stopService() = session.stop()
 
-    /**
-     * Protects the VPN socket.
-     * @param socket The socket to protect.
-     * @return True if the socket is protected, false otherwise.
-     */
+    override suspend fun stopAndJoin() = session.stopAndJoin()
+
     override fun vpnProtect(socket: Int): Boolean {
         return true
     }

@@ -56,12 +56,13 @@ import kotlinx.coroutines.withContext
 class MainActivity : HelperBaseComponentActivity() {
 
     private val mainViewModel: MainViewModel by viewModels {
-        MainViewModel.Factory(application, MainRepository(application as AngApplication))
+        MainViewModel.Factory(application) { MainRepository(application as AngApplication) }
     }
 
     private val requestVpnPermission =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             if (it.resultCode == RESULT_OK) startV2Ray()
+            else toastError(R.string.toast_permission_denied)
         }
 
     private val profileEditorLauncher =
@@ -121,7 +122,6 @@ class MainActivity : HelperBaseComponentActivity() {
                     MainAction.LocateSelectedServer -> mainViewModel.triggerLocateSelectedServer()
                     is MainAction.SelectServer -> setSelectServer(action.guid)
                     is MainAction.EditServer -> editServer(action.guid, action.profile)
-                    is MainAction.ShareClipboard -> shareToClipboard(action.guid)
                     is MainAction.ShareFullContent -> shareFullContentAsync(action.guid)
                     is MainAction.OpenSubscriptionLink -> openSubscriptionLink(action.url)
                     else -> mainViewModel.onAction(action)
@@ -130,9 +130,6 @@ class MainActivity : HelperBaseComponentActivity() {
             onNavigate = { route -> navigateTo(route) },
         )
     }
-
-    private fun shareToClipboard(guid: String): Boolean =
-        AngConfigManager.share2Clipboard(this, guid) == 0
 
     private fun shareFullContentAsync(guid: String) {
         lifecycleScope.launch(Dispatchers.IO) {
@@ -173,7 +170,8 @@ class MainActivity : HelperBaseComponentActivity() {
     }
 
     private fun handleFabAction() {
-        if (mainViewModel.uiState.value.isRunning) {
+        val state = mainViewModel.uiState.value
+        if (state.isRunning || state.isStarting) {
             LauncherManager.stopService(this)
         } else {
             requestServiceStart()
@@ -237,29 +235,34 @@ class MainActivity : HelperBaseComponentActivity() {
     }
 
     private fun importClipboard() {
-        try {
-            val text = Utils.getClipboard(this)
-            mainViewModel.onAction(MainAction.ImportBatchConfig(text))
-        } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "Failed to import config from clipboard", e)
-        }
+        val text = Utils.getClipboard(this)
+        if (text.isBlank() || text == "null") toastError(R.string.toast_none_data_clipboard)
+        else mainViewModel.onAction(MainAction.ImportBatchConfig(text))
     }
 
     private fun importConfigLocal() {
         launchFileChooser { uri ->
             if (uri == null) return@launchFileChooser
-            try {
-                contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
-                    mainViewModel.onAction(MainAction.ImportBatchConfig(reader.readText()))
+            lifecycleScope.launch {
+                try {
+                    val text = withContext(Dispatchers.IO) {
+                        contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    }
+                    if (text.isNullOrBlank()) toastError(R.string.toast_none_data)
+                    else mainViewModel.onAction(MainAction.ImportBatchConfig(text))
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    LogUtil.e(AppConfig.TAG, "Failed to read local config", IllegalStateException(e.javaClass.simpleName))
+                    toastError(R.string.toast_config_file_invalid)
                 }
-            } catch (e: Exception) {
-                LogUtil.e(AppConfig.TAG, "Failed to read content from URI", e)
             }
         }
     }
 
     private fun editServer(guid: String, profile: ProfileItem) {
         val activityClass = when (profile.configType) {
+            EConfigType.NAIVE -> return
             EConfigType.CUSTOM -> ServerCustomConfigActivity::class.java
             EConfigType.POLICYGROUP -> ServerGroupActivity::class.java
             EConfigType.PROXYCHAIN -> ServerProxyChainActivity::class.java

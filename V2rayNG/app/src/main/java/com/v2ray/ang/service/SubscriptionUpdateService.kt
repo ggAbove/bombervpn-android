@@ -127,7 +127,9 @@ class SubscriptionUpdateService : Service() {
         )
 
         if (forcedUpdate || MmkvManager.decodeSettingsBool(AppConfig.PREF_UPDATE_SUBSCRIPTION, false)) {
-            AngConfigManager.updateConfigViaSub(sub)
+            // The previous servers are still current after a failed download. Never auto-prune
+            // them using probes from the same outage.
+            if (AngConfigManager.updateConfigViaSub(sub).successCount == 0) return
         }
 
         if (MmkvManager.decodeSettingsBool(AppConfig.PREF_AUTO_TEST_AFTER_UPDATE_SUBSCRIPTION, false)) {

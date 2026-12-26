@@ -5,12 +5,14 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import com.v2ray.ang.AppConfig
-import com.v2ray.ang.extension.delay
 import com.v2ray.ang.util.LogUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -32,9 +34,7 @@ class NetworkMonitor(
         const val HANDOVER_DEBOUNCE_MS = 1000L
     }
 
-    private var upstream: Network? = null
-    private var handoverJob: Job? = null
-    private var registered = false
+    private var callback: UpstreamCallback? = null
 
     /**
      * Unfortunately registerDefaultNetworkCallback is going to return our VPN interface:
@@ -53,67 +53,103 @@ class NetworkMonitor(
             .build()
     }
 
-    private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            val previous = upstream
-            upstream = network
-            onUnderlyingNetworksChanged(arrayOf(network))
-            if (previous != null && previous != network) {
-                scheduleHandover(network)
-            }
-        }
+    private inner class UpstreamCallback : ConnectivityManager.NetworkCallback() {
+        val tracker = UpstreamTracker<Network>(
+            onChanged = { network -> onUnderlyingNetworksChanged(network?.let { arrayOf(it) }) },
+            debounce = { delay(HANDOVER_DEBOUNCE_MS) },
+            onHandover = {
+                try {
+                    onHandover()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    LogUtil.e(AppConfig.TAG, "NetworkMonitor: Failed to handle upstream change", e)
+                }
+            },
+        )
 
-        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            // it's a good idea to refresh capabilities
-            onUnderlyingNetworksChanged(arrayOf(network))
-        }
+        override fun onAvailable(network: Network) = tracker.available(network)
 
-        override fun onLost(network: Network) {
-            onUnderlyingNetworksChanged(null)
-        }
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) =
+            tracker.changed(network)
+
+        override fun onLost(network: Network) = tracker.lost(network)
     }
 
-    /**
-     * Starts watching. Safe to call more than once, only the first call registers.
-     */
+    @Synchronized
     fun register() {
-        if (registered) return
+        if (callback != null) return
+        val next = UpstreamCallback()
         try {
-            connectivity.requestNetwork(request, callback)
-            registered = true
+            connectivity.requestNetwork(request, next)
+            callback = next
         } catch (e: Exception) {
+            next.tracker.close()
             LogUtil.e(AppConfig.TAG, "NetworkMonitor: Failed to request network", e)
         }
     }
 
-    /**
-     * Stops watching and drops the tracked state. Safe to call more than once.
-     */
+    @Synchronized
     fun unregister() {
-        handoverJob?.cancel()
-        handoverJob = null
-        upstream = null
-        if (!registered) return
-        registered = false
+        val current = callback ?: return
+        current.tracker.close()
+        callback = null
         try {
-            connectivity.unregisterNetworkCallback(callback)
+            connectivity.unregisterNetworkCallback(current)
         } catch (e: Exception) {
             LogUtil.w(AppConfig.TAG, "NetworkMonitor: Failed to unregister callback", e)
         }
     }
+}
 
-    private fun scheduleHandover(network: Network) {
-        LogUtil.i(AppConfig.TAG, "NetworkMonitor: Upstream is now $network")
-        handoverJob?.cancel()
-        handoverJob = CoroutineScope(Dispatchers.IO).launch {
-            try {
-                delay(HANDOVER_DEBOUNCE_MS)
-                onHandover()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                LogUtil.e(AppConfig.TAG, "NetworkMonitor: Failed to handle upstream change", e)
+/** One registration owns its callback, latest upstream and debounce job, even after re-registering. */
+internal class UpstreamTracker<T : Any>(
+    private val onChanged: (T?) -> Unit,
+    private val debounce: suspend () -> Unit,
+    private val onHandover: () -> Unit,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var upstream: T? = null
+    private var handover: Job? = null
+    private var closed = false
+    private var seenNetwork = false
+
+    @Synchronized
+    fun available(network: T) {
+        if (closed || upstream == network) return
+        upstream = network
+        onChanged(network)
+        handover?.cancel()
+        if (seenNetwork) {
+            handover = scope.launch {
+                debounce()
+                synchronized(this@UpstreamTracker) {
+                    if (!closed && upstream == network && handover === coroutineContext[Job]) onHandover()
+                }
             }
         }
+        seenNetwork = true
+    }
+
+    @Synchronized
+    fun changed(network: T) {
+        if (!closed && upstream == network) onChanged(network)
+    }
+
+    @Synchronized
+    fun lost(network: T) {
+        if (closed || upstream != network) return
+        handover?.cancel()
+        handover = null
+        upstream = null
+        onChanged(null)
+    }
+
+    @Synchronized
+    fun close() {
+        closed = true
+        upstream = null
+        handover = null
+        scope.cancel()
     }
 }

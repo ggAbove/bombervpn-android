@@ -30,4 +30,10 @@
     <string name="bomber_hint_running">Tap the button to disconnect</string>
     <string name="bomber_server">Server</string>
     <string name="bomber_servers_empty">No servers yet. Add your subscription on the home screen.</string>
+    <string name="bomber_protocol_naive">NaiveProxy</string>
+    <string name="bomber_manual_servers">হাতে যোগ করা সার্ভার</string>
+    <string name="bomber_no_matches">কোনও সার্ভার মেলেনি। অন্য শব্দ দিয়ে খুঁজুন।</string>
+    <string name="bomber_tunnel_active">টানেল চালু আছে</string>
+    <string name="bomber_check_failed">সংযোগ পরীক্ষা ব্যর্থ হয়েছে</string>
+    <string name="bomber_check_hint">টানেল এখনও চালু আছে। আবার চেষ্টা করুন বা অন্য সার্ভার বেছে নিন।</string>
 </resources>

@@ -17,7 +17,6 @@ import com.v2ray.ang.dto.entities.SubscriptionCache
 import com.v2ray.ang.extension.delay
 import com.v2ray.ang.extension.isComplexType
 import com.v2ray.ang.extension.matchesPattern
-import com.v2ray.ang.extension.moveItem
 import com.v2ray.ang.handler.SubscriptionInfoParser
 import com.v2ray.ang.ui.base.BaseViewModel
 import com.v2ray.ang.util.LogUtil
@@ -80,7 +79,6 @@ class MainViewModel(
     private val _uiState = MutableStateFlow(
         MainUiState(
             selectedGroupId = dataSource.getSelectedSubscriptionId(),
-            selectedGuid = dataSource.getSelectServer(),
             confirmRemove = dataSource.getConfirmRemove(),
             doubleColumnDisplay = dataSource.getDoubleColumnDisplay()
         )
@@ -88,8 +86,7 @@ class MainViewModel(
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     // ---------- Keyword filtering ----------
-    @Volatile
-    private var keywordFilter: String = ""
+    private val keywordFilter: String get() = uiState.value.searchQuery.orEmpty()
     private var filterJob: Job? = null
 
     // ---------- Groups & cache ----------
@@ -128,11 +125,16 @@ class MainViewModel(
 
     private fun handleServiceEvent(event: MainServiceEvent) {
         when (event) {
-            MainServiceEvent.StateRunning -> updateRunningState(true, clearTestingText = false)
+            MainServiceEvent.StateStarting -> _uiState.update { it.copy(isStarting = true) }
+            MainServiceEvent.StateRunning -> {
+                val attachedToRunningService = !uiState.value.isRunning
+                updateRunningState(true, clearTestingText = false)
+                if (attachedToRunningService && !testRequests.isTesting) testCurrentServerRealPing(startup = true)
+            }
             MainServiceEvent.StateNotRunning -> updateRunningState(false, clearTestingText = false)
             MainServiceEvent.StateStartSuccess -> {
-                toastSuccess(R.string.toast_services_success)
                 updateRunningState(true)
+                if (testRequests.bulk == null) testCurrentServerRealPing(startup = true)
             }
 
             is MainServiceEvent.StateStartFailure -> {
@@ -289,13 +291,19 @@ class MainViewModel(
             MainAction.ExportAll -> exportAllAsync()
             is MainAction.SelectGroup -> subscriptionIdChanged(action.groupId)
             is MainAction.SelectServer -> updateSelectedGuid(action.guid)
+            is MainAction.MoveServer -> moveServer(action.groupId, action.fromGuid, action.toGuid)
             is MainAction.RemoveServer -> removeServerAndRefresh(action.guid)
             is MainAction.Search -> filterConfig(action.query)
             is MainAction.ImportBatchConfig -> importBatchConfig(action.configText)
             MainAction.LocateHandled -> consumeLocateTarget()
-            is MainAction.ShareQRCode -> {
-                val bitmap = dataSource.share2QRCode(action.guid)
-                _uiState.update { it.copy(shareQRCodeBitmap = bitmap) }
+            is MainAction.ShareQRCode -> launchLoading {
+                val bitmap = withContext(ioDispatcher) { dataSource.share2QRCode(action.guid) }
+                if (bitmap == null) toastError(R.string.toast_failure)
+                else _uiState.update { it.copy(shareQRCodeBitmap = bitmap) }
+            }
+            is MainAction.ShareClipboard -> launchLoading {
+                val copied = withContext(ioDispatcher) { dataSource.share2Clipboard(action.guid) }
+                if (!copied) toastError(R.string.toast_failure)
             }
 
             MainAction.DismissQRCodeDialog -> {
@@ -311,7 +319,6 @@ class MainViewModel(
             MainAction.RestartService,
             MainAction.LocateSelectedServer,
             is MainAction.EditServer,
-            is MainAction.ShareClipboard,
             is MainAction.ShareFullContent,
             is MainAction.OpenSubscriptionLink -> {
                 // Handled by Activity via its onAction lambda
@@ -373,8 +380,7 @@ class MainViewModel(
         }
     }
 
-    private fun applyKeywordFilter(servers: List<ServersCache>): List<ServersCache> {
-        val keyword = keywordFilter.trim()
+    private fun applyKeywordFilter(servers: List<ServersCache>, keyword: String): List<ServersCache> {
         if (keyword.isEmpty()) return servers
         val regex = try {
             Regex(keyword, RegexOption.IGNORE_CASE)
@@ -391,11 +397,14 @@ class MainViewModel(
     }
 
     private fun updateGroupUi(groupId: String, servers: List<ServersCache>) {
-        val filteredServers = applyKeywordFilter(servers)
-        mutableServerGroupState(groupId).value = ServerGroupUiState(
+        val keyword = keywordFilter.trim()
+        val filteredServers = applyKeywordFilter(servers, keyword)
+        val updated = ServerGroupUiState(
             servers = filteredServers,
-            rows = buildServerRows(groupId, filteredServers)
+            rows = buildServerRows(groupId, filteredServers),
+            appliedQuery = keyword,
         )
+        if (keyword == keywordFilter.trim()) mutableServerGroupState(groupId).value = updated
     }
 
     private fun buildServerRows(groupId: String, servers: List<ServersCache>): List<ServerRowUiModel> {
@@ -436,11 +445,16 @@ class MainViewModel(
     private fun visibleGroups(groups: List<GroupMapItem>): List<GroupMapItem> =
         visibleGroups(groups) { dataSource.getServerGuidList(it).size }
 
-    /** A customer should land on a chosen server after an import, not on an empty home screen. */
-    private fun ensureSelectedServer() {
-        val groupId = uiState.value.selectedGroupId
-        val resolved = resolveSelectedServer(groupId, dataSource.getServerGuidList(groupId), dataSource.getSelectServer())
-        if (resolved != null && resolved != dataSource.getSelectServer()) updateSelectedGuid(resolved)
+    private suspend fun restoreSelection(servers: List<ServersCache>) {
+        val saved = dataSource.getSelectServer()
+        val resolved = resolveSelectedServer(saved, servers.map { it.guid }) { guid ->
+            guid in dataSource.getServerGuidList("") && dataSource.decodeServerConfig(guid) != null
+        }
+        currentCoroutineContext().ensureActive()
+        // A user selection or a background refresh may have won while the group loaded.
+        if (dataSource.getSelectServer() != saved) return
+        if (resolved != null && resolved != saved) dataSource.setSelectServer(resolved)
+        _uiState.update { it.copy(selectedGuid = resolved) }
     }
 
     private fun radialPreloadOrder(groups: List<GroupMapItem>, selectedIndex: Int): List<String> {
@@ -484,18 +498,19 @@ class MainViewModel(
                     it.copy(
                         groups = groups,
                         selectedGroupId = selectedGroup,
-                        selectedGuid = dataSource.getSelectServer(),
                     )
                 }
                 groups.forEach { mutableServerGroupState(it.id) }
 
                 if (groups.isEmpty()) {
                     cacheMutex.withLock { groupDataCache.clear() }
+                    _uiState.update { it.copy(selectedGuid = null) }
                     return@launch
                 }
 
                 val selectedServers = loadGroup(selectedGroup, forceRefresh)
                 updateGroupUi(selectedGroup, selectedServers)
+                restoreSelection(selectedServers)
 
                 if (!initialPageReady.isCompleted) {
                     initialPageReady.complete(Unit)
@@ -526,37 +541,40 @@ class MainViewModel(
 
     // ---------- Business actions (coroutine-based) ----------
     private fun importBatchConfig(configText: String) {
+        if (configText.isBlank()) {
+            toastError(R.string.toast_none_data)
+            return
+        }
+        val selected = uiState.value.selectedGroupId
+        filterConfig(null)
         launchLoading {
             withContext(ioDispatcher) {
                 try {
                     val subsBefore = dataSource.getSubsList()
+                    val target = manualImportGroup(selected, dataSource.getSubscriptionItem(selected)?.url)
                     val (count, countSub) = dataSource.importBatchConfig(
-                        configText, uiState.value.selectedGroupId, true
+                        configText, target, true
                     )
-                    if (countSub > 0) {
-                        // Open the subscription that was just imported instead of whatever tab was current.
-                        newlyImportedSubscriptionId(subsBefore, dataSource.getSubsList())?.let { newId ->
-                            dataSource.setSelectedSubscriptionId(newId)
-                            _uiState.update { it.copy(selectedGroupId = newId) }
-                        }
+                    val destination = when {
+                        countSub > 0 -> newlyImportedSubscriptionId(subsBefore, dataSource.getSubsList())
+                        count > 0 -> target
+                        else -> null
                     }
-                    when {
-                        count > 0 -> {
-                            toast(dataSource.getString(R.string.title_import_config_count, count))
-                            setupGroupTab(forceRefresh = true).join()
-                            ensureSelectedServer()
-                        }
-
-                        countSub > 0 -> {
-                            setupGroupTab(forceRefresh = true).join()
-                            ensureSelectedServer()
-                        }
-                        else -> toastError(R.string.toast_failure)
+                    if (destination != null && selected == uiState.value.selectedGroupId) {
+                        dataSource.setSelectedSubscriptionId(destination)
+                        _uiState.update { it.copy(selectedGroupId = destination) }
+                    }
+                    if (count > 0 || countSub > 0) {
+                        setupGroupTab(forceRefresh = true).join()
+                        if (count > 0) toast(dataSource.getString(R.string.title_import_config_count, count))
+                        else toastSuccess(R.string.import_subscription_success)
+                    } else {
+                        toastError(R.string.import_subscription_failure)
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (e: Exception) {
-                    LogUtil.e(AppConfig.TAG, "Failed to import batch config", e)
+                    LogUtil.e(AppConfig.TAG, "Failed to import batch config", IllegalStateException(e.javaClass.simpleName))
                     toastError(R.string.toast_failure)
                 }
             }
@@ -590,8 +608,7 @@ class MainViewModel(
                             toast(dataSource.getString(R.string.title_update_subscription_result, result.configCount, result.successCount, result.failureCount, result.skipCount))
                     }
                     if (result.configCount > 0) {
-                        setupGroupTab(forceRefresh = true)
-                        refreshSelectedGuid()
+                        setupGroupTab(forceRefresh = true).join()
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -783,12 +800,13 @@ class MainViewModel(
         }
     }
 
-    fun filterConfig(keyword: String) {
-        if (keyword == keywordFilter) return
-        keywordFilter = keyword
+    private fun filterConfig(keyword: String?) {
+        val previous = keywordFilter
+        _uiState.update { it.copy(searchQuery = keyword) }
+        if (keyword.orEmpty() == previous) return
         filterJob?.cancel()
         filterJob = viewModelScope.launch(defaultDispatcher) {
-            delay(300)
+            if (!keyword.isNullOrBlank()) delay(300)
             val snapshot = cacheMutex.withLock { groupDataCache.toMap() }
             ensureActive()
             snapshot.forEach { (groupId, servers) ->
@@ -803,10 +821,6 @@ class MainViewModel(
         _uiState.update { it.copy(selectedGuid = guid) }
     }
 
-    fun refreshSelectedGuid() {
-        _uiState.update { it.copy(selectedGuid = dataSource.getSelectServer()) }
-    }
-
     fun removeServerAndRefresh(guid: String) {
         if (guid == uiState.value.selectedGuid) {
             toast(R.string.toast_action_not_allowed)
@@ -819,20 +833,22 @@ class MainViewModel(
         }
     }
 
-    fun moveServer(groupId: String, fromPosition: Int, toPosition: Int) {
-        val groupState = mutableServerGroupState(groupId).value
-        val servers = groupState.servers.toMutableList()
-        if (!servers.moveItem(fromPosition, toPosition)) return
-        val rows = groupState.rows.toMutableList()
-        rows.moveItem(fromPosition, toPosition)
-        val guids = servers.map { it.guid }
-        mutableServerGroupState(groupId).value = ServerGroupUiState(servers, rows)
+    private fun moveServer(groupId: String, fromGuid: String, toGuid: String) {
+        if (groupId.isEmpty() || keywordFilter.isNotEmpty()) return
+        val state = groupUiFlows[groupId] ?: return
+        val before = state.value
+        val moved = before.reordered(fromGuid, toGuid) ?: return
+        if (!state.compareAndSet(before, moved)) return
         // A drag emits several moves; serialize writes so an older order cannot overwrite a newer one.
         val previousPersistenceJob = serverOrderPersistenceJobs[groupId]
         serverOrderPersistenceJobs[groupId] = viewModelScope.launch(ioDispatcher) {
             previousPersistenceJob?.join()
-            dataSource.encodeServerList(guids, groupId)
-            cacheMutex.withLock { groupDataCache[groupId] = servers }
+            val guids = moved.servers.map { it.guid }
+            if (dataSource.reorderServerList(guids, groupId)) {
+                cacheMutex.withLock { groupDataCache[groupId] = moved.servers }
+            } else {
+                updateGroupUi(groupId, loadGroup(groupId, forceRefresh = true))
+            }
         }
     }
 
@@ -913,9 +929,9 @@ class MainViewModel(
         pendingTestResults.clear()
     }
 
-    fun testCurrentServerRealPing() {
+    fun testCurrentServerRealPing(startup: Boolean = false) {
         if (!uiState.value.isRunning) return
-        val requestId = testRequests.beginCurrent()
+        val requestId = testRequests.beginCurrent(startup)
         _uiState.update { it.copy(isTesting = true, status = MainStatus.Testing) }
         dataSource.testCurrentServerRealPing(requestId)
     }
@@ -930,12 +946,13 @@ class MainViewModel(
     }
 
     fun triggerLocateSelectedServer() {
-        val selected = dataSource.getSelectServer() ?: return
-        val profile = dataSource.decodeServerConfig(selected) ?: return
-        val groupId = profile.subscriptionId
-        if (_uiState.value.groups.none { it.id == groupId }) return
+        val selected = uiState.value.selectedGuid ?: return
+        filterConfig(null)
         viewModelScope.launch(ioDispatcher) {
+            val profile = dataSource.decodeServerConfig(selected) ?: return@launch
+            val groupId = locateServerGroup(profile.subscriptionId, uiState.value.groups) ?: return@launch
             updateGroupUi(groupId, loadGroup(groupId))
+            if (selected != uiState.value.selectedGuid || uiState.value.groups.none { it.id == groupId }) return@launch
             if (_uiState.value.selectedGroupId != groupId) {
                 dataSource.setSelectedSubscriptionId(groupId)
             }
@@ -956,6 +973,7 @@ class MainViewModel(
         _uiState.update { state ->
             state.copy(
                 isRunning = running,
+                isStarting = false,
                 isTesting = testRequests.isTesting,
                 status = if (!clearTestingText && state.isRunning == running) state.status
                 else if (running) MainStatus.Connected else MainStatus.Disconnected
@@ -975,11 +993,16 @@ class MainViewModel(
     }
 
     // ---------- Factory ----------
-    class Factory(private val application: Application, private val dataSource: MainDataSource) : ViewModelProvider.Factory {
+    // The factory can be rebuilt on rotation even when the ViewModel is retained. Only a
+    // newly created ViewModel can own and close a repository's application-wide receiver.
+    class Factory(
+        private val application: Application,
+        private val createDataSource: () -> MainDataSource,
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             if (modelClass.isAssignableFrom(MainViewModel::class.java)) {
-                return MainViewModel(application, dataSource) as T
+                return MainViewModel(application, createDataSource()) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class")
         }

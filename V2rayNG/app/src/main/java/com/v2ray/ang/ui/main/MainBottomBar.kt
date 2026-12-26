@@ -21,14 +21,16 @@ fun MainBottomBar(
     onAction: (MainAction) -> Unit,
     /** Same rule as the home control: nothing to connect to until a server is selected. */
     canConnect: Boolean = true,
+    isStarting: Boolean = false,
 ) {
+    val canStop = isRunning || isStarting
     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(displayText, style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Button(onClick = { onAction(MainAction.ToggleService) }, enabled = isRunning || canConnect,
+        Button(onClick = { onAction(MainAction.ToggleService) }, enabled = canStop || canConnect,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-            Text(stringResource(if (isRunning) R.string.bomber_disconnect else R.string.bomber_connect))
+            Text(stringResource(if (canStop) R.string.bomber_disconnect else R.string.bomber_connect))
         }
     }
 }

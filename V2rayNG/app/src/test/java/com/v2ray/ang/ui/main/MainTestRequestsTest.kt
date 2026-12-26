@@ -1,5 +1,8 @@
 package com.v2ray.ang.ui.main
 
+import com.v2ray.ang.AppConfig
+import com.v2ray.ang.R
+import com.v2ray.ang.dto.ConnectionTestResult
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -8,6 +11,32 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class MainTestRequestsTest {
+    @Test
+    fun startupDoesNotRequestIpLookupOrOverrideManualResult() {
+        val requests = MainTestRequests()
+        val automatic = requests.beginCurrent(startup = true)
+        val manual = requests.beginCurrent()
+        assertTrue(automatic.startsWith(AppConfig.STARTUP_PROBE_PREFIX))
+        assertFalse(manual.startsWith(AppConfig.STARTUP_PROBE_PREFIX))
+        assertFalse(requests.completeCurrent(automatic))
+        assertTrue(requests.completeCurrent(manual))
+    }
+
+    @Test
+    fun onlyAValidatedTunnelSaysConnected() {
+        val idle = MainUiState(selectedGuid = "one")
+        val active = idle.copy(isRunning = true, status = MainStatus.Connected)
+        fun result(delay: Long) = active.copy(status = MainStatus.ConnectionTest(ConnectionTestResult(delay)))
+        assertEquals(R.string.bomber_setup, MainUiState().connectionHeadline())
+        assertEquals(R.string.bomber_disconnected, idle.connectionHeadline())
+        assertEquals(R.string.toast_services_start, idle.copy(isStarting = true).connectionHeadline())
+        assertEquals(R.string.bomber_tunnel_active, active.connectionHeadline())
+        assertEquals(R.string.bomber_tunnel_active, active.copy(status = MainStatus.Testing).connectionHeadline())
+        assertEquals(R.string.bomber_connected, result(0).connectionHeadline())
+        assertEquals(R.string.bomber_check_failed, result(-1).connectionHeadline())
+        assertEquals(R.string.bomber_disconnected, result(42).copy(isRunning = false).connectionHeadline())
+    }
+
     @Test
     fun onlyTheLatestCurrentRequestCanFinishOnce() {
         val requests = MainTestRequests()

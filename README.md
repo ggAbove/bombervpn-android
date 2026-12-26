@@ -12,6 +12,22 @@
 Аккаунт: [Telegram-бот](https://t.me/openbomber_vpn_bot). Поддержка: [openbomber_support](https://t.me/openbomber_support).
 Русский и английский — основные языки новых экранов; для остальных языков новые строки пока используют английский.
 
+## NaiveProxy по HTTPS
+
+В версии 1.0.3 появился экспериментальный режим NaiveProxy. Для него нужен личный профиль от администратора сервера. Пример формата с вымышленными данными
+
+```
+naive+https://USER:PASSWORD@proxy.example.org:8445#UK
+```
+
+Спецсимволы в логине, пароле и названии кодируйте по правилам URL. Ссылка и QR содержат пароль. Не публикуйте их и не включайте в APK. Для массовой выдачи добавьте персональную ссылку строкой в подписку каждого пользователя.
+
+1. В разделе «Серверы» нажмите «+» и отсканируйте QR или импортируйте ссылку из буфера обмена.
+2. Выберите профиль NaiveProxy, подключитесь и разрешите создание VPN.
+3. После запуска приложение проверит доступ через туннель. Кнопка «Проверить соединение» повторяет проверку и запрашивает внешний IP. При ошибке проверки туннель остаётся включённым.
+
+Поддерживаются отдельные HTTPS-профили и TCP. DNS-запросы на порт 53 перенаправляются через DNS over HTTPS. QUIC, произвольный UDP, цепочки и редактирование NaiveProxy вручную не поддерживаются. Доступные целевые порты зависят от сервера.
+
 ## Сборка
 
 Инициализируйте submodules командой `git submodule update --init --recursive`.
@@ -20,7 +36,8 @@
 1. Установите SDK и задайте `ANDROID_HOME`, `NDK_HOME`.
 2. Выполните `bash compile-hevtun.sh`, затем скопируйте `libs/.` в `V2rayNG/app/libs/`.
 3. Скачайте `libv2ray.aar` из релиза `2dust/AndroidLibXrayLite`, соответствующего **точному** тегу `git -C AndroidLibXrayLite describe --tags --exact-match`, в `V2rayNG/app/libs/`.
-4. Из `V2rayNG` выполните `./gradlew :app:testPlaystoreDebugUnitTest :app:lintPlaystoreDebug :app:assemblePlaystoreDebug`.
+4. Выполните `bash scripts/prepare-naive.sh`. Скрипт проверит SHA-256 исходных APK и извлечёт `libnaive.so` для всех четырёх ABI.
+5. Из `V2rayNG` выполните `./gradlew :app:testPlaystoreDebugUnitTest :app:lintPlaystoreDebug :app:assemblePlaystoreDebug`.
 
 APK: `V2rayNG/app/build/outputs/apk/playstore/debug/`. Для большинства современных телефонов — `arm64-v8a`; `universal` содержит все четыре ABI.
 CI собирает и проверяет Play Store и F-Droid варианты и сохраняет debug APK как артефакты. Debug-сборки предназначены для проверки и не подходят для обновления релизных установок.
@@ -41,7 +58,7 @@ b15d324a8399110b4e8d6805e515360aad88edb21846c078ff1df4d91c2f0c9b
 
 ## Происхождение и лицензия
 
-Это самостоятельный форк, а не официальный релиз команды v2rayNG. Исходный код и лицензия GPL-3.0 сохранены; распространение изменённых бинарников сопровождается исходниками этого репозитория. Ядро Xray и HEV берутся из закреплённых upstream submodules без изменений.
+Это самостоятельный форк, а не официальный релиз команды v2rayNG. Исходный код и лицензия GPL-3.0 сохранены; распространение изменённых бинарников сопровождается исходниками этого репозитория. Ядро Xray и HEV берутся из закреплённых upstream submodules без изменений. Исполняемый файл [NaiveProxy v154.0.8037.49-5](https://github.com/klzgrad/naiveproxy/releases/tag/v154.0.8037.49-5) поставляется с [лицензией upstream](V2rayNG/app/src/main/assets/NaiveProxy-LICENSE.txt).
 
 ---
 

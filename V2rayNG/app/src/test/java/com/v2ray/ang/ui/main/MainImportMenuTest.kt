@@ -1,9 +1,17 @@
 package com.v2ray.ang.ui.main
 
+import com.v2ray.ang.enums.EConfigType
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
 class MainImportMenuTest {
+    @Test
+    fun naiveCanShareALinkButCannotEditOrExportAnXrayConfig() {
+        val sharing = listOf(ServerMenuAction.ShareQRCode, ServerMenuAction.ShareClipboard)
+        assertEquals(sharing, serverMenuActions(EConfigType.NAIVE, includeManagementActions = false))
+        assertEquals(sharing + ServerMenuAction.Delete, serverMenuActions(EConfigType.NAIVE, includeManagementActions = true))
+    }
+
 
     @Test
     fun regularShareMenuContainsOnlyShareActions() {
@@ -12,14 +20,14 @@ class MainImportMenuTest {
             ServerMenuAction.ShareClipboard,
             ServerMenuAction.ShareFullContent,
         )
-        assertEquals(expected, serverMenuActions(isComplexProfile = false, includeManagementActions = false))
+        assertEquals(expected, serverMenuActions(type = EConfigType.VLESS, includeManagementActions = false))
     }
 
     @Test
     fun regularMoreMenuContainsEveryActionInDisplayOrder() {
         assertEquals(
             ServerMenuAction.entries,
-            serverMenuActions(isComplexProfile = false, includeManagementActions = true),
+            serverMenuActions(type = EConfigType.VLESS, includeManagementActions = true),
         )
     }
 
@@ -27,7 +35,7 @@ class MainImportMenuTest {
     fun complexShareMenuContainsOnlyFullContent() {
         assertEquals(
             listOf(ServerMenuAction.ShareFullContent),
-            serverMenuActions(isComplexProfile = true, includeManagementActions = false),
+            serverMenuActions(type = EConfigType.CUSTOM, includeManagementActions = false),
         )
     }
 
@@ -38,6 +46,6 @@ class MainImportMenuTest {
             ServerMenuAction.Edit,
             ServerMenuAction.Delete,
         )
-        assertEquals(expected, serverMenuActions(isComplexProfile = true, includeManagementActions = true))
+        assertEquals(expected, serverMenuActions(type = EConfigType.CUSTOM, includeManagementActions = true))
     }
 }

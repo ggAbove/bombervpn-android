@@ -28,8 +28,8 @@ object CoreConfigContextBuilder {
      *
      * Null is returned only when the selected profile cannot be loaded.
      */
-    fun build(context: Context, guid: String): CoreConfigContext? {
-        val config = MmkvManager.decodeServerConfig(guid) ?: return null
+    fun build(context: Context, guid: String, runtimeProfile: ProfileItem? = null): CoreConfigContext? {
+        val config = runtimeProfile ?: MmkvManager.decodeServerConfig(guid) ?: return null
 
         // CUSTOM: return immediately — CoreConfigManager handles this path on its own.
         if (config.configType == EConfigType.CUSTOM) {
@@ -62,7 +62,7 @@ object CoreConfigContextBuilder {
      * Custom profiles are ignored at this stage and produce no entry.
      */
     private fun resolveOutbound(tag: String, profile: ProfileItem): CoreConfigContext.ResolvedOutbound? {
-        if (profile.configType == EConfigType.CUSTOM) {
+        if (profile.configType == EConfigType.CUSTOM || profile.configType == EConfigType.NAIVE) {
             return null
         }
 
@@ -169,7 +169,7 @@ object CoreConfigContextBuilder {
                 }
                 .filter { it.server.isNotNullEmpty() }
                 .filter { Utils.isPureIpAddress(it.server!!) || Utils.isValidUrl(it.server!!) }
-                .filter { !it.configType.isComplexType() }
+                .filter { !it.configType.isComplexType() && it.configType != EConfigType.NAIVE }
                 .toList()
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to resolve policy group profiles for '${config.remarks}'", e)
@@ -188,7 +188,7 @@ object CoreConfigContextBuilder {
                 .mapNotNull { remark -> SettingsManager.getServerViaRemarks(remark) }
                 .filter { it.server.isNotNullEmpty() }
                 .filter { Utils.isPureIpAddress(it.server!!) || Utils.isValidUrl(it.server!!) }
-                .filter { !it.configType.isComplexType() }
+                .filter { !it.configType.isComplexType() && it.configType != EConfigType.NAIVE }
                 .toList()
                 .reversed()
         } catch (e: Exception) {

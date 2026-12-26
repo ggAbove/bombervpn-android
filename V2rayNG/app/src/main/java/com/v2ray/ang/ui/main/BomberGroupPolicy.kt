@@ -1,5 +1,6 @@
 package com.v2ray.ang.ui.main
 
+import com.v2ray.ang.AppConfig
 import com.v2ray.ang.dto.GroupMapItem
 
 /**
@@ -18,11 +19,24 @@ internal fun newlyImportedSubscriptionId(before: Collection<String>, after: List
     return after.firstOrNull { it !in known }
 }
 
-/**
- * Which server the home screen should select after a group loads: keep a valid current choice,
- * otherwise the first server of the group. The "all servers" group (empty id) accepts any guid.
- */
-internal fun resolveSelectedServer(groupId: String, guids: List<String>, current: String?): String? {
-    if (!current.isNullOrBlank() && (groupId.isEmpty() || current in guids)) return current
-    return guids.firstOrNull()
+/** Browsing a different group must never switch a valid selection, even after a refresh. */
+internal fun resolveSelectedServer(
+    current: String?,
+    loadedGuids: List<String>,
+    isAvailableElsewhere: (String) -> Boolean,
+): String? = current?.takeIf { it.isNotBlank() && (it in loadedGuids || isAvailableElsewhere(it)) }
+    ?: loadedGuids.firstOrNull()
+
+/** Manually imported servers use a blank subscription ID but live in the Default tab. */
+internal fun locateServerGroup(subscriptionId: String, groups: List<GroupMapItem>): String? {
+    val target = subscriptionId.ifEmpty { AppConfig.DEFAULT_SUBSCRIPTION_ID }
+    return when {
+        groups.any { it.id == target } -> target
+        groups.any { it.id.isEmpty() } -> ""
+        else -> null
+    }
 }
+
+/** Downloads replace a remote group, so never put a manually imported link in one. */
+internal fun manualImportGroup(current: String, subscriptionUrl: String?): String =
+    if (current.isBlank() || !subscriptionUrl.isNullOrBlank()) AppConfig.DEFAULT_SUBSCRIPTION_ID else current

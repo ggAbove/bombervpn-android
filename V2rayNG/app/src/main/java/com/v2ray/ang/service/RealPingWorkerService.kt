@@ -3,6 +3,8 @@ package com.v2ray.ang.service
 import android.content.Context
 import com.v2ray.ang.core.CoreConfigManager
 import com.v2ray.ang.core.CoreNativeManager
+import com.v2ray.ang.core.NaiveProcess
+import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.dto.RealPingEvent
 import com.v2ray.ang.enums.EConfigType
 import com.v2ray.ang.extension.isComplexType
@@ -30,7 +32,7 @@ internal object RealPingExecutionLimiter {
         // Custom profiles bypass speed-test trimming and start complete Xray configs.
         // Parallel teardown can abort the native probe process, so serialize their
         // JNI measurements globally across batches.
-        return if (configType == EConfigType.CUSTOM) {
+        return if (configType == EConfigType.CUSTOM || configType == EConfigType.NAIVE) {
             customConfigMutex.withLock { block() }
         } else {
             block()
@@ -123,6 +125,22 @@ class RealPingWorkerService(
             }
         }
 
+        if (config.configType == EConfigType.NAIVE) {
+            return RealPingExecutionLimiter.run(config.configType) {
+                try {
+                    NaiveProcess.start(context, config).use { proxy ->
+                        val result = CoreConfigManager.getV2rayConfig4Speedtest(context, guid, proxy.local)
+                        if (!result.status) retFailure else
+                            CoreNativeManager.measureOutboundDelay(result.content, SettingsManager.getDelayTestUrl())
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    LogUtil.e(message = "NaiveProxy probe failed profile=$guid", throwable = e)
+                    retFailure
+                }
+            }
+        }
         val configResult = CoreConfigManager.getV2rayConfig4Speedtest(context, guid)
         if (!configResult.status) {
             return retFailure

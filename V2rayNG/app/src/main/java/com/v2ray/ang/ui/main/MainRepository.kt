@@ -49,6 +49,7 @@ class MainRepository(
             val safeIntent = intent ?: return
             val requestId = safeIntent.getStringExtra(MessageHelper.EXTRA_REQUEST_ID).orEmpty()
             val event = when (safeIntent.getIntExtra("key", 0)) {
+                AppConfig.MSG_STATE_START -> MainServiceEvent.StateStarting
                 AppConfig.MSG_STATE_RUNNING -> MainServiceEvent.StateRunning
                 AppConfig.MSG_STATE_NOT_RUNNING -> MainServiceEvent.StateNotRunning
                 AppConfig.MSG_STATE_START_SUCCESS -> MainServiceEvent.StateStartSuccess
@@ -141,6 +142,16 @@ class MainRepository(
             )
         }
         result += MmkvManager.decodeSubscriptions()
+        // A user can delete the Default tab while another subscription exists. Subsequent
+        // manual imports still write to its index and must be reachable with All hidden.
+        if (result.none { it.guid == AppConfig.DEFAULT_SUBSCRIPTION_ID } &&
+            MmkvManager.decodeServerList(AppConfig.DEFAULT_SUBSCRIPTION_ID).isNotEmpty()
+        ) {
+            result += SubscriptionCache(
+                guid = AppConfig.DEFAULT_SUBSCRIPTION_ID,
+                subscription = SubscriptionItem(remarks = getString(R.string.bomber_manual_servers)),
+            )
+        }
         return result
     }
 
@@ -160,8 +171,8 @@ class MainRepository(
     override fun decodeAffiliationInfo(guid: String): ServerAffiliationInfo? =
         MmkvManager.decodeServerAffiliationInfo(guid)
 
-    override fun encodeServerList(guids: List<String>, groupId: String) =
-        MmkvManager.encodeServerList(ArrayList(guids), groupId)
+    override fun reorderServerList(guids: List<String>, groupId: String) =
+        MmkvManager.reorderServerList(guids, groupId)
 
     override fun removeServer(guid: String) = MmkvManager.removeServer(guid)
 

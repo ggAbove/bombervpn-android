@@ -16,6 +16,7 @@ import com.v2ray.ang.R
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -55,7 +56,16 @@ fun MainScreen(
 ) {
     val uiState by mainViewModel.uiState.collectAsStateWithLifecycle()
     var destination by rememberSaveable { mutableStateOf("home") }
-    BackHandler(enabled = destination != "home") { destination = "home" }
+    val showSearch = uiState.searchQuery != null
+    val searchQuery = uiState.searchQuery.orEmpty()
+    fun closeSearch() = onAction(MainAction.Search(null))
+    fun navigateToTab(id: String) {
+        if (id != "servers" && showSearch) closeSearch()
+        destination = id
+    }
+    BackHandler(enabled = destination != "home" || showSearch) {
+        if (showSearch) closeSearch() else navigateToTab("home")
+    }
     // Selection is global: browsing another subscription must not hide the active server name.
     val selectedName = uiState.groups.firstNotNullOfOrNull { group ->
         key(group.id) {
@@ -82,8 +92,6 @@ fun MainScreen(
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
-    var showSearch by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
     var showDelAllConfirm by remember { mutableStateOf(false) }
     var showDelDuplicateConfirm by remember { mutableStateOf(false) }
     var showDelInvalidConfirm by remember { mutableStateOf(false) }
@@ -185,18 +193,11 @@ fun MainScreen(
                     isLoading = isLoading,
                     showSearch = showSearch,
                     searchQuery = searchQuery,
-                    onSearchQueryChange = { query: String ->
-                        searchQuery = query
-                        onAction(MainAction.Search(query))
-                    },
-                    onSearchClose = {
-                        searchQuery = ""
-                        onAction(MainAction.Search(""))
-                        showSearch = false
-                    },
+                    onSearchQueryChange = { query -> onAction(MainAction.Search(query)) },
+                    onSearchClose = ::closeSearch,
                     onSearchToggle = { show: Boolean ->
-                        showSearch = show
-                        if (show) destination = "servers"
+                        if (show) navigateToTab("servers")
+                        onAction(MainAction.Search(if (show) "" else null))
                     },
                     onMenuClick = { scope.launch { drawerState.open() } },
                     onAction = onAction,
@@ -218,19 +219,21 @@ fun MainScreen(
                 )
             },
             bottomBar = {
-                Column {
-                if (destination == "servers") MainBottomBar(
-                    displayText = displayText,
-                    isRunning = isRunning,
-                    onAction = onAction,
-                    canConnect = !selectedGuid.isNullOrEmpty(),
-                )
-                if (!wideLayout) NavigationBar {
-                    destinations.forEach { (id, label, icon) ->
-                        NavigationBarItem(selected = destination == id, onClick = { destination = id },
-                            icon = { Icon(painterResource(icon), null) }, label = { Text(stringResource(label)) })
+                // In rail layouts there is no NavigationBar to reserve the system taskbar inset.
+                Column(if (wideLayout) Modifier.navigationBarsPadding() else Modifier) {
+                    if (destination == "servers") MainBottomBar(
+                        displayText = displayText,
+                        isRunning = isRunning,
+                        isStarting = uiState.isStarting,
+                        onAction = onAction,
+                        canConnect = !selectedGuid.isNullOrEmpty(),
+                    )
+                    if (!wideLayout) NavigationBar {
+                        destinations.forEach { (id, label, icon) ->
+                            NavigationBarItem(selected = destination == id, onClick = { navigateToTab(id) },
+                                icon = { Icon(painterResource(icon), null) }, label = { Text(stringResource(label)) })
+                        }
                     }
-                }
                 }
             },
             floatingActionButton = {},
@@ -240,7 +243,7 @@ fun MainScreen(
             if (wideLayout) {
                 NavigationRail(Modifier.padding(innerPadding)) {
                     destinations.forEach { (id, label, icon) ->
-                        NavigationRailItem(selected = destination == id, onClick = { destination = id },
+                        NavigationRailItem(selected = destination == id, onClick = { navigateToTab(id) },
                             icon = { Icon(painterResource(icon), null) }, label = { Text(stringResource(label)) })
                     }
                 }
@@ -250,7 +253,7 @@ fun MainScreen(
             if (destination == "home") {
                 BomberHome(uiState, displayText, isLoading, selectedName, onAction,
                     onServers = {
-                        destination = "servers"
+                        navigateToTab("servers")
                         onAction(MainAction.LocateSelectedServer)
                     }, modifier = contentModifier)
             } else if (destination == "help") {
